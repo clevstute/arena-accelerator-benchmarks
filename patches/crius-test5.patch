@@ -1,0 +1,56 @@
+diff --git a/scripts/bench_parallel_tuner.py b/scripts/bench_parallel_tuner.py
+--- a/scripts/bench_parallel_tuner.py
++++ b/scripts/bench_parallel_tuner.py
+@@ -154,7 +154,7 @@
+     global_configs.comm_op_insert_rules = {
+         "all_reduce:tp:forward": {
+             "after_markers": ["self_attention_linear_proj_weight", "mlp_linear_fc2_weight"],
+-            "after_nodes": ["contiguous"],
++            "after_nodes": ["matmul"],
+             "interval": 1,
+             "pass": "forward",
+             "parallelism": "tp",
+@@ -169,8 +169,8 @@
+         "all_reduce:tp:backward": {
+             "after_markers": [],
+             "after_nodes": ["weight_grad"],
+-            "skip_first_n": 4,
+-            "interval": 4,
++            "skip_first_n": 0,
++            "interval": 2,
+             "pass": "backward",
+             "parallelism": "tp",
+         },
+diff --git a/crius/core/profiler.py b/crius/core/profiler.py
+--- a/crius/core/profiler.py
++++ b/crius/core/profiler.py
+@@ -552,6 +552,29 @@
+ 
+             t_fw = np.max(fw_lats) * (num_microbatches - 1) + np.sum(fw_lats)
+             return t_fw
++
++        if num_stages == 2 and len(p2p_latencies) == 1:
++            # Model the non-overlapping two-stage 1F1B exchange sequence.
++            # The first exchange is forward-only, the middle exchanges
++            # carry an activation and a gradient, and the last is backward-only.
++            f0, b0 = stage_latencies[0][:2]
++            f1, b1 = stage_latencies[1][:2]
++            send_activation, send_gradient, exchange = p2p_latencies[0][:3]
++            stage1_work = f1 + b1
++
++            latency = f0 + send_activation
++            if num_microbatches == 1:
++                latency += stage1_work
++            else:
++                # Stage 0 can do one extra forward before it needs gradient 0.
++                latency += max(f0, stage1_work) + exchange
++                latency += (num_microbatches - 2) * (max(f0 + b0, stage1_work) + exchange)
++                # After the final bidirectional exchange, stage 0 can do
++                # its penultimate backward while stage 1 handles the last batch.
++                latency += max(b0, stage1_work)
++
++            return latency + send_gradient + b0 + np.max(grad_sync_latencies)
++
+         
+         # We prepend all recv latencies to the corresponded stage latencies
+         # Each send-recv pair of stage i and i + 1 is half-sharded for each.

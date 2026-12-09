@@ -1,6 +1,10 @@
 # Arena 在天数智芯 MR-V100 上的训练测试
 
-本包对应结题测试五「负载分割优化功能验证」。在单机双 MR-V100 上，Arena 选出的 `2/1/1 [4]` 在三个实测候选中最快。相对于手工均分流水 `1/2/1 [2,2]`，训练吞吐从 **3,360.41** 提升到 **3,662.19 tokens/s**（**+8.98%**），完整训练步耗时缩短 **8.24%**。
+本包对应结题测试五「负载分割优化功能验证」，面向单机双 MR-V100。[T1 复测](#t1-复测) 使用修正后的 TP 建图、两段 1F1B 估时和实测反向耗时，在两个候选之间选型并用独立训练回放验证。
+
+## 原始四层基线
+
+原始三候选测试中，Arena 选出的 `2/1/1 [4]` 实测最快。相对于手工均分流水 `1/2/1 [2,2]`，训练吞吐从 **3,360.41** 提升到 **3,662.19 tokens/s**（**+8.98%**），完整训练步耗时缩短 **8.24%**。
 
 | 方案 | TP / PP / DP | 流水段层数 | 预测前后向（ms） | 实测前后向（ms） | 完整训练步（ms） | 吞吐（tokens/s） |
 | --- | --- | --- | ---: | ---: | ---: | ---: |
@@ -35,7 +39,28 @@ tar --exclude-vcs --exclude=__pycache__ -C "$source_dir" \
   -czf "$ARENA_MR_SOURCE_ARCHIVE" crius-torch Megatron-LM
 ```
 
-## 验证和测量
+## T1 复测
+
+在 MR‑V100 主机上加载上面的配置后，从仓库根目录执行：
+
+```bash
+source ~/arena-mrv100-node.env
+bash tests/mr-v100/run-test5.sh
+```
+
+入口先执行原始四层基线，核对 TP2 的通信次数，然后取得两段流水的实际调度。最终复测在本次运行的源码副本上应用 [Crius 补丁](patches/crius-test5.patch)，将前向和反向的 TP all-reduce 插入规则以及两段 1F1B 公式写入源码。[测试目录](tests/mr-v100) 中的探针测量 `2/1/1 [4]` 和 `1/2/1 [3,1]` 的反向耗时，将实测值接入评分，并对两个方案独立回放训练。
+
+如果已保留一次 MR‑V100 的阶段诊断目录，可直接重跑最后的探针、评分和回放：
+
+```bash
+bash tests/mr-v100/run-test5.sh --stage-diagnosis /path/to/arena-iluvatar-test5-stage-diagnosis.XXXXXX
+```
+
+从头复测需要原始源码包。用 `--stage-diagnosis` 恢复时，需要能读取诊断目录中 `source-directory.txt` 记录的原始源码目录。复测结束后，`TEST5_MR_STAGE_PROBE_DIR` 指向本次运行目录。用 `tp-counts.json` 核对每 rank 每步 32 次前向和 36 次反向 TP activation all-reduce，用 `stage-probe-result.json` 查看评分与训练回放。脚本以 `ranking_matches: true` 为选型通过条件。
+
+Crius 源码取自 [DicardoX/crius-torch 的 mlu_bench 分支](https://github.com/DicardoX/crius-torch/tree/mlu_bench/)，补丁基线为提交 [`f2a2aed`](https://github.com/DicardoX/crius-torch/commit/f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505)。[测试目录](tests/mr-v100) 将天数 T1 实测脚本移入本分支，并使用仓库里的主机配置。
+
+## 仅运行原始四层基线
 
 ```bash
 bash scripts/run-test5.sh
