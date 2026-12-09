@@ -1,0 +1,7 @@
+
+# Miscs
+*.egg-info/*
+__pycache__
+*.log
+*.json
+_tmp*
