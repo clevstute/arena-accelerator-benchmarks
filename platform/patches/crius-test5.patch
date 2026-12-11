@@ -1,0 +1,114 @@
+diff --git a/crius/core/profiler.py b/crius/core/profiler.py
+index 2128a0d..0abafc2 100644
+--- a/crius/core/profiler.py
++++ b/crius/core/profiler.py
+@@ -552,6 +552,29 @@ class CriusDistProfiler:
+ 
+             t_fw = np.max(fw_lats) * (num_microbatches - 1) + np.sum(fw_lats)
+             return t_fw
++
++        if num_stages == 2 and len(p2p_latencies) == 1:
++            # Model the non-overlapping two-stage 1F1B exchange sequence.
++            # The first exchange is forward-only, the middle exchanges
++            # carry an activation and a gradient, and the last is backward-only.
++            f0, b0 = stage_latencies[0][:2]
++            f1, b1 = stage_latencies[1][:2]
++            send_activation, send_gradient, exchange = p2p_latencies[0][:3]
++            stage1_work = f1 + b1
++
++            latency = f0 + send_activation
++            if num_microbatches == 1:
++                latency += stage1_work
++            else:
++                # Stage 0 can do one extra forward before it needs gradient 0.
++                latency += max(f0, stage1_work) + exchange
++                latency += (num_microbatches - 2) * (max(f0 + b0, stage1_work) + exchange)
++                # After the final bidirectional exchange, stage 0 can do
++                # its penultimate backward while stage 1 handles the last batch.
++                latency += max(b0, stage1_work)
++
++            return latency + send_gradient + b0 + np.max(grad_sync_latencies)
++
+         
+         # We prepend all recv latencies to the corresponded stage latencies
+         # Each send-recv pair of stage i and i + 1 is half-sharded for each.
+diff --git a/scripts/bench_megatron.py b/scripts/bench_megatron.py
+index 4d01eab..ed0f11a 100644
+--- a/scripts/bench_megatron.py
++++ b/scripts/bench_megatron.py
+@@ -112,6 +112,7 @@ def main() -> int:
+ 
+     from crius.global_envs import global_configs
+     from crius.train_backend.megatron.gpt_model import GPTModel
++    from crius.train_backend.megatron.layers import ColumnParallelLinear, RowParallelLinear
+     from crius.train_backend.megatron.training.trainer import ModelType, Trainer
+     from crius.train_backend.megatron.training.utils import (
+         get_input_batch,
+@@ -193,6 +194,18 @@ def main() -> int:
+         vocab_size=args.vocab_size,
+         device=device,
+     )
++    if megatron_config.perform_initialization:
++        with torch.no_grad():
++            for layer in model.modules():
++                if isinstance(layer, ColumnParallelLinear):
++                    megatron_config.init_method(layer.weight)
++                elif isinstance(layer, RowParallelLinear):
++                    megatron_config.output_layer_init_method(layer.weight)
++                else:
++                    continue
++                if layer.bias is not None:
++                    torch.nn.init.zeros_(layer.bias)
++
+     model = setup_model(model)
+ 
+     train_data_iterator = get_train_data_iterator(
+diff --git a/scripts/bench_parallel_tuner.py b/scripts/bench_parallel_tuner.py
+index c51aa5a..d008b0e 100644
+--- a/scripts/bench_parallel_tuner.py
++++ b/scripts/bench_parallel_tuner.py
+@@ -33,6 +33,7 @@ def parse_args() -> argparse.Namespace:
+         default=None,
+         help=argparse.SUPPRESS,
+     )
++    parser.add_argument("--num-nodes", type=int, default=1, help="Number of planned accelerator nodes.")
+     parser.add_argument("--batch-size", type=int, required=True)
+     parser.add_argument("--seq-len", type=int, required=True)
+     parser.add_argument("--num-micro-batches", type=int, default=4)
+@@ -59,6 +60,7 @@ def write_env_output(path: str, tp_degree: int, pp_degree: int, dp_degree: int)
+ 
+ def validate_args(args: argparse.Namespace) -> None:
+     positive_int_args = (
++        "num_nodes",
+         "batch_size",
+         "seq_len",
+         "num_micro_batches",
+@@ -122,7 +124,7 @@ def main() -> int:
+     dtype = torch.float16
+     device = "cpu"
+ 
+-    global_configs.num_nodes = 1
++    global_configs.num_nodes = args.num_nodes
+     global_configs.num_devices_per_node = args.num_mlus
+     global_configs.training_backend = "megatron"
+     global_configs.only_forward = False
+@@ -154,7 +156,7 @@ def main() -> int:
+     global_configs.comm_op_insert_rules = {
+         "all_reduce:tp:forward": {
+             "after_markers": ["self_attention_linear_proj_weight", "mlp_linear_fc2_weight"],
+-            "after_nodes": ["contiguous"],
++            "after_nodes": ["matmul"],
+             "interval": 1,
+             "pass": "forward",
+             "parallelism": "tp",
+@@ -169,8 +171,8 @@ def main() -> int:
+         "all_reduce:tp:backward": {
+             "after_markers": [],
+             "after_nodes": ["weight_grad"],
+-            "skip_first_n": 4,
+-            "interval": 4,
++            "skip_first_n": 0,
++            "interval": 2,
+             "pass": "backward",
+             "parallelism": "tp",
+         },

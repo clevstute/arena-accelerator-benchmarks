@@ -1,0 +1,17 @@
+{
+  "source": "TEST5_MLU_PROFILE_AUDIT console output",
+  "transport": "cross_node_cncl",
+  "tp_pp_dp": [2, 1, 1],
+  "activation_shape": [256, 2, 4096],
+  "activation_dtype": "torch.float16",
+  "warmup_steps": 2,
+  "measured_steps": 5,
+  "microbatches_per_step": 4,
+  "phase_counts_per_step_per_rank": {
+    "forward": {"graph": 0, "scored": 0, "observed": 32, "omitted": 32},
+    "backward": {"graph": 16, "scored": 16, "observed": 36, "omitted": 20}
+  },
+  "stored_all_reduce_ms": 36.9375,
+  "original_tp2_forward_backward_estimate_ms": 670.0114275642806,
+  "estimated_missing_activation_cost_ms": 1920.75
+}

@@ -1,78 +1,57 @@
-# Arena 在寒武纪 MLU580 上的训练测试
+# Arena 测试五：寒武纪 MLU580
 
-本分支对应结题测试五「负载分割优化功能验证」。两台主机各使用一张 MLU580，通过 CNCL SOCKET 跨机通信。对 4 层 FP16 GPT 使用相同负载，Arena 自动方案将完整训练步吞吐从 **713.42** 提升到 **3,940.90 tokens/s**，提升 **452.39%**。
+双节点各使用一张 MLU580，通过 CNCL 跨机通信。Arena 在完整训练回放之前选中自动流水 `PP2 [3,1]`。独立回放确认该布局的前反向和完整步都更快，完整步吞吐为 TP2 的 **5.75 倍**。
 
-| 方案 | TP / PP / DP | 流水段层数 | 完整训练步耗时 |
-| --- | --- | --- | ---: |
-| 手工基线 | 2 / 1 / 1 | [4] | 2,870.67 ms |
-| Arena 自动方案 | 1 / 2 / 1 | [3, 1] | 519.68 ms |
+| 目录 | 内容 |
+| --- | --- |
+| [crius-torch/](crius-torch/) | 固定版本的完整 Crius 源码，含 MLU 权重初始化、TP 规约建图和两级 1F1B 估时修正。[源码说明](crius-torch/TEST5-SOURCE.md) |
+| [Megatron-LM/](Megatron-LM/) | 配套的完整 Megatron-LM 源码，含 MLU 混合精度优化器和梯度裁剪适配。[源码说明](Megatron-LM/TEST5-SOURCE.md) |
+| [platform/](platform/) | 双节点配置、环境安装、离线采样、阶段探针、训练回放、结果、报告和补丁。 |
 
-全局 batch size 为 8，序列长度为 256，隐藏维度为 4,096，注意力头数为 32，词表大小为 50,000。每组交替重复 3 轮，每轮预热 2 步、计时 5 步。每个训练步取两个 rank 用时的最大值，吞吐按每步输入 2,048 个 token 除以平均完整训练步耗时计算，包含参数更新。
+## 真机结果
 
-[结题测试报告](reports/寒武纪MLU580结题测试报告.docx)记录原验证环境、适配过程和计时方法。[控制台汇总摘录](results/summary-from-console.json)保留实测输出中的数值。机器生成的原始 `summary.json`、每轮日志和 tuner 记录保存在原试验节点，路径见报告。
+| 布局 | TP/PP/DP | 预测前反向（ms） | 实测前反向（ms） | 实测完整步（ms） | 吞吐（tokens/s） |
+| --- | --- | ---: | ---: | ---: | ---: |
+| TP2 `[4]` | `2/1/1` | 2,639.01 | 2,678.63 | 2,809.23 | 729.03 |
+| 自动 PP2 `[3,1]` | `1/2/1` | **320.50** | **338.31** | **488.26** | **4,194.48** |
 
-## 上游版本和环境
+两方案每 rank 都验证了 7 次优化器更新。探针与回放各预热 2 步、计时 5 步。回放每步取两 rank 较长的时间，再对计时步取平均。吞吐按每步 2,048 个 token 除以完整步均值计算。[原始控制台结果](platform/results/test5-mlu580-stage-probe.json) · [结题测试报告](platform/reports/寒武纪MLU580结题测试报告-v2.docx)
 
-- Crius 使用 `DicardoX/crius-torch` 的 `mlu_bench` 分支，基准提交为 `f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505`。
-- Megatron 使用 `DicardoX/Megatron-LM`，提交为 `90cd925ed0842afd709b4bf63c56ee889f03323e`，Megatron Core 版本为 `0.9.0rc0`。
-- 实测软件为 Python 3.10.12、PyTorch 2.4.0+cpu、`torch_mlu` 1.22.2+torch2.4.0、NumPy 1.26.4。
-- 实测驱动为 6.2.10，CNToolkit 为 3.15.7，CNRT 为 6.14.1，CNNL 为 1.28.6，CNCL 为 1.25.0。使用与目标驱动和 Python 匹配的 `torch_mlu` wheel。
+早期 TP2 审计显示，旧图每 rank 每步只计前向 0 次、反向 16 次 FP16 激活规约，真机分别调用 32 次、36 次。新版修正规约建图和两级 1F1B 估时，并用冻结权重的阶段探针替换各级反向估时。TP2 的 FP32 词表规约另行采样。选案按预测前反向耗时排序，完整步由独立回放测得。[计数审计](platform/results/test5-mlu580-tp-count-audit.json) · [早期报告和吞吐结果](platform/history/)
 
-上游资料：[Arena 论文](https://arxiv.org/abs/2403.16125) · [Crius MLU 分支](https://github.com/DicardoX/crius-torch/tree/mlu_bench) · [Megatron-LM](https://github.com/DicardoX/Megatron-LM) · [Cambricon torch_mlu](https://github.com/Cambricon/torch_mlu)
+## 执行测试五
 
-## 两节点配置
+实测使用两台 x86-64 Linux 节点，各一张 MLU580。软件版本为 Python 3.10、PyTorch 2.4.0+cpu、`torch_mlu` 1.22.2+torch2.4.0、CNToolkit 3.15.7、CNRT 6.14.1、CNNL 1.28.6、CNCL 1.25.0，驱动 6.2.10。负载为 4 层 FP16 GPT，隐藏维度 4096，32 个注意力头，词表大小 50000，序列长度 256，全局 batch size 8，每步 4 个 micro-batch。
 
-在两台 Linux 节点以相同版本检出本分支。各自复制 `config/node.env.example` 到仓库外，设置环境目录、节点 rank、rank 0 的内网地址和网卡。两台机器分别用 rank 0 和 rank 1，并填写同一个 `ARENA_MLU_MASTER_ADDR`。
+在两台节点检出相同版本，从分支根目录执行：
 
 ```bash
-cp config/node.env.example ~/arena-mlu-node.env
-# 编辑 ~/arena-mlu-node.env 后，在启动脚本的 shell 中加载
+cp platform/config/node.env.example ~/arena-mlu-node.env
+# 两台分别设置 rank 0、1，填写相同的 rank 0 内网地址和各自的网卡。
 source ~/arena-mlu-node.env
+bash platform/scripts/setup-venv.sh /absolute/path/to/torch_mlu-1.22.2+torch2.4.0-cp310-cp310-linux_x86_64.whl
 ```
 
-每个节点的 `ARENA_MLU_TRIAL_DIR` 下使用 `.venv`。跑通过的试验环境可直接设置目录并加载配置。新环境需先把配套的 PyTorch 和 `torch_mlu` 安装进该虚拟环境。
+两台节点依次启动采样，再依次启动测试：
 
 ```bash
-python3.10 -m venv "$ARENA_MLU_TRIAL_DIR/.venv"
-source "$ARENA_MLU_TRIAL_DIR/.venv/bin/activate"
-python -m pip install 'torch==2.4.0+cpu' --index-url https://download.pytorch.org/whl/cpu
-python -m pip install numpy==1.26.4 /path/to/torch_mlu-1.22.2+torch2.4.0-cp310-cp310-linux_x86_64.whl
+bash platform/tests/mlu580/build-profile.sh
+bash platform/tests/mlu580/run-test5.sh
 ```
 
-## 准备上游代码和训练补丁
+如果已有同负载、同跨机拓扑的 profile，在 rank 0 配置 `ARENA_MLU_PROFILE`，两台直接运行 `run-test5.sh`。已有兼容环境可将 `ARENA_MLU_PYTHON` 指向虚拟环境的 Python。运行原试验的环境中，两台各自的配置为：
 
-如果从干净目录复现，在 rank 0 准备与原测试一致的上游源码和依赖。请从本分支仓库根目录执行。
-
-```bash
-bundle="$ARENA_MLU_TRIAL_DIR/arena-mlu-train-smoke"
-mkdir -p "$bundle"
-git clone https://github.com/DicardoX/crius-torch.git "$bundle/crius-torch"
-git -C "$bundle/crius-torch" checkout --detach f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505
-git clone https://github.com/DicardoX/Megatron-LM.git "$bundle/Megatron-LM"
-git -C "$bundle/Megatron-LM" checkout --detach 90cd925ed0842afd709b4bf63c56ee889f03323e
-source "$ARENA_MLU_TRIAL_DIR/.venv/bin/activate"
-python -m pip install setuptools==75.8.0 pybind11==2.13.6 wheel psutil packaging sentencepiece
-CC=/usr/bin/gcc CXX=/usr/bin/g++ python -m pip install --no-build-isolation --no-deps "$bundle/Megatron-LM"
-python -m pip install --no-build-isolation --no-deps -e "$bundle/crius-torch"
-bash scripts/arena-mlu-init-fix.sh
-bash scripts/arena-mlu-dual-smoke.sh pack
-```
-
-初始化脚本会补齐权重初始化、应用 MLU 优化器适配并跑 3 步单卡验证。打包步骤在 rank 0 的家目录生成 `arena-mlu-dual-input.tar.gz`。将它传到 rank 1 的家目录，再在 rank 1 加载配置并运行安装与检查。
-
-```bash
-bash scripts/arena-mlu-dual-smoke.sh install
-```
-
-## 验证和测量
-
-两节点通过相同命令启动协作任务，先启动 rank 0 再启动 rank 1。每个阶段在两边结束后再继续。
-
-| 步骤 | 节点 | 命令 |
+| 项目 | rank 0 | rank 1 |
 | --- | --- | --- |
-| 双机训练验证 | 两台 | `bash scripts/arena-mlu-dual-smoke.sh run` |
-| 双机通信 profiling | 两台 | `bash scripts/arena-mlu-dual-tuner.sh comm` |
-| 算子 profiling 和并行方案搜索 | rank 0 | `bash scripts/arena-mlu-dual-tuner.sh tune` |
-| 手工与自动方案吞吐对照 | 两台 | `bash scripts/arena-mlu-dual-benchmark.sh` |
+| 节点 | `cpu-04` | `cpu-07` |
+| 已有 Python | `$HOME/arena-mlu-pt24.1dAFHZ/.venv/bin/python` | `$HOME/arena-mlu-pt24-cpu07/.venv/bin/python` |
+| 已有 profile | `$HOME/arena-mlu-pt24.1dAFHZ/arena-mlu-dual-tuning/mlu580-dual-profile.pkl` | 由 rank 0 读取 |
 
-吞吐脚本重放本次已选出的 `1/2/1` 和 `[3,1]`，与手工 `2/1/1` 比较。对照生成的 `summary.json` 和各轮日志在 rank 0 启动时打印的结果目录中。仓库版本把节点名、地址、网卡和工作目录移入本机配置，沿用实测时的训练负载和计时逻辑。
+| 输出 | 核对内容 |
+| --- | --- |
+| `TEST5_MLU_STAGE_PROBE_GRAPH_COUNTS` | TP2 每 rank 每步前向 32 次、反向 36 次 FP16 激活规约。 |
+| `stage-probe-prices.json`、`vocab-communication.json` | 阶段反向重估输入和 TP2 词表通信采样。 |
+| `stage-probe-selection.json` | 完整训练回放前保存的选案、估时和探针数据 SHA-256。 |
+| `stage-probe-result.json` | 实测前反向、完整步、吞吐与 `ranking_matches`。 |
+
+真机结果来自[归档的 v1 脚本](platform/history/arena-mlu580-test5-stage-probe-selection-v1.sh)。本分支把原先在 v1 运行时应用的两处选案修正写入 Crius 源码，并从三个交付目录启动同一组双候选流程。重排后的入口已在本地做源码等价性和启动编排检查，真机数据对应归档的 v1 运行。

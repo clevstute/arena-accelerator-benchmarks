@@ -1,0 +1,47 @@
+diff --git a/megatron/core/optimizer/clip_grads.py b/megatron/core/optimizer/clip_grads.py
+index 708ccd0..0a79f85 100644
+--- a/megatron/core/optimizer/clip_grads.py
++++ b/megatron/core/optimizer/clip_grads.py
+@@ -139,7 +139,7 @@ def clip_grad_by_total_norm_fp32(
+     grads = []
+     for param in parameters:
+         if param.grad is not None:
+-            assert param.grad.type() == 'torch.cuda.FloatTensor'
++            assert param.grad.device.type in ('cuda', 'mlu') and param.grad.dtype == torch.float32
+             grads.append(param.grad.detach())
+ 
+     # Scale.
+diff --git a/megatron/core/optimizer/optimizer.py b/megatron/core/optimizer/optimizer.py
+index 4d2b1af..b3bd339 100644
+--- a/megatron/core/optimizer/optimizer.py
++++ b/megatron/core/optimizer/optimizer.py
+@@ -499,7 +499,9 @@ class Float16OptimizerWithFloat16Params(MixedPrecisionOptimizer):
+                 if param.requires_grad:
+ 
+                     # float16 params:
+-                    if param.type() in ['torch.cuda.HalfTensor', 'torch.cuda.BFloat16Tensor']:
++                    if param.device.type in ('cuda', 'mlu') and param.dtype in (
++                        torch.float16, torch.bfloat16
++                    ):
+                         float16_params_this_group.append(param)
+                         # Create a copy
+                         main_param = param.detach().clone().float()
+@@ -515,16 +517,13 @@ class Float16OptimizerWithFloat16Params(MixedPrecisionOptimizer):
+                         if param in self.optimizer.state:
+                             self.optimizer.state[main_param] = self.optimizer.state.pop(param)
+                     # fp32 params.
+-                    elif param.type() == 'torch.cuda.FloatTensor':
++                    elif param.device.type in ('cuda', 'mlu') and param.dtype == torch.float32:
+                         fp32_params_this_group.append(param)
+                         param_group['params'][i] = param
+ 
+                     else:
+                         raise TypeError(
+-                            'Wrapped parameters must be one of '
+-                            'torch.cuda.FloatTensor,  '
+-                            'torch.cuda.HalfTensor, or '
+-                            'torch.cuda.BFloat16Tensor. '
++                            'Expected float16, bfloat16 or float32 parameters on CUDA or MLU. '
+                             'Received {}'.format(param.type())
+                         )
+ 
