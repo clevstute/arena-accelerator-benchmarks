@@ -1,0 +1,318 @@
+# Upstream crius-torch f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505
+diff --git a/arena_ascend_vocab_check.py b/arena_ascend_vocab_check.py
+new file mode 100644
+index 0000000..e723365
+--- /dev/null
++++ b/arena_ascend_vocab_check.py
+@@ -0,0 +1,64 @@
++import torch
++import torch.nn.functional as F
++
++from megatron.core import parallel_state, tensor_parallel
++from megatron.core.models.common.language_module.language_module import LanguageModule
++from crius.train_backend.megatron.layers import ColumnParallelLinear, RowParallelLinear
++
++
++def validate_training_model(model):
++    tp_size = parallel_state.get_tensor_model_parallel_world_size()
++    if tp_size != 2:
++        raise RuntimeError(f"Expected the paired TP=2 replay, got TP={tp_size}.")
++    if type(model).compute_language_model_loss is not LanguageModule.compute_language_model_loss:
++        raise RuntimeError("GPT is not using the Megatron language-model loss.")
++
++    def mark(parameter, dimension):
++        expected = (True, dimension, 1)
++        if hasattr(parameter, "tensor_model_parallel"):
++            found = (
++                parameter.tensor_model_parallel,
++                parameter.partition_dim,
++                parameter.partition_stride,
++            )
++            if found != expected:
++                raise RuntimeError(f"Wrong TP weight metadata {found}, expected {expected}.")
++        else:
++            tensor_parallel.set_tensor_model_parallel_attributes(parameter, *expected)
++
++    for layer in model.modules():
++        if isinstance(layer, ColumnParallelLinear):
++            mark(layer.weight, 0)
++            if layer.bias is not None:
++                mark(layer.bias, 0)
++        elif isinstance(layer, RowParallelLinear):
++            mark(layer.weight, 1)
++
++    device = model.output_layer.weight.device
++    rank = parallel_state.get_tensor_model_parallel_rank()
++    if model.output_layer.weight.shape[0] * tp_size != model.vocab_size:
++        raise RuntimeError("Invalid output vocabulary partition.")
++    logits = torch.tensor([
++        [[-0.5, 0.75, 1.5, 0.125, -1.5, 0.25, 0.625, 0.375]],
++        [[1.25, -0.125, -1.5, 1.125, -0.5, 0.75, -0.25, 1.625]],
++        [[0.25, 0.5, -0.75, -1.0, 1.125, 1.25, -1.625, -0.875]],
++        [[-0.875, 1.125, 0.625, 0.875, 1.5, -1.625, 0.125, -1.5]],
++    ], dtype=torch.float32, device="cpu").requires_grad_()
++    labels = torch.tensor([[1, 7, 4, 3]], device="cpu")
++    shard = slice(rank * 4, (rank + 1) * 4)
++    local_logits = logits.detach()[..., shard].contiguous().to(
++        device=device, dtype=torch.float16
++    ).requires_grad_()
++
++    expected_loss = F.cross_entropy(logits.permute(1, 2, 0), labels, reduction="none")
++    expected_loss.sum().backward()
++    actual_loss = model.compute_language_model_loss(labels.to(device), local_logits)
++    actual_loss.sum().backward()
++    torch.testing.assert_close(
++        actual_loss.detach().cpu(), expected_loss.detach(), rtol=1e-5, atol=1e-5
++    )
++    torch.testing.assert_close(
++        local_logits.grad.cpu(), logits.grad[..., shard].to(torch.float16),
++        rtol=2e-3, atol=1e-5,
++    )
++    print(f"TEST5_ASCEND_VOCAB_PASS tp_rank={rank} device={device} loss_and_gradient=ok", flush=True)
+diff --git a/crius/compile/graph/transform.py b/crius/compile/graph/transform.py
+index 3ea95bc..1b9eb44 100644
+--- a/crius/compile/graph/transform.py
++++ b/crius/compile/graph/transform.py
+@@ -34,7 +34,11 @@ def transform_to_ir_graph(model: nn.Module, *input_args, **input_kwargs) -> Tupl
+         input_kwargs: Model input keyword arguments.
+     """
+ 
+-    fx_module = dynamo.export(model)(*input_args, **input_kwargs)[0]
++    # TorchNPU dropout requires concrete dimensions during Dynamo export.
++    export_model = dynamo.export(
++        model, assume_static_by_default=global_configs.current_device.type == "npu"
++    )
++    fx_module = export_model(*input_args, **input_kwargs)[0]
+     fx_graph = fx_module.graph
+     # Construct IR graph
+     graph = IRGraph(fx_graph.owning_module)
+diff --git a/crius/core/profiler.py b/crius/core/profiler.py
+index 2128a0d..2a5eb20 100644
+--- a/crius/core/profiler.py
++++ b/crius/core/profiler.py
+@@ -552,6 +552,23 @@ class CriusDistProfiler:
+ 
+             t_fw = np.max(fw_lats) * (num_microbatches - 1) + np.sum(fw_lats)
+             return t_fw
++
++        if num_stages == 2 and len(p2p_latencies) == 1:
++            # Non-overlapping two-stage 1F1B exchanges.
++            f0, b0 = stage_latencies[0][:2]
++            f1, b1 = stage_latencies[1][:2]
++            send_activation, send_gradient, exchange = p2p_latencies[0][:3]
++            stage1_work = f1 + b1
++
++            latency = f0 + send_activation
++            if num_microbatches == 1:
++                latency += stage1_work
++            else:
++                latency += max(f0, stage1_work) + exchange
++                latency += (num_microbatches - 2) * (max(f0 + b0, stage1_work) + exchange)
++                latency += max(b0, stage1_work)
++
++            return latency + send_gradient + b0 + np.max(grad_sync_latencies)
+         
+         # We prepend all recv latencies to the corresponded stage latencies
+         # Each send-recv pair of stage i and i + 1 is half-sharded for each.
+diff --git a/crius/offline/offline_profiler.py b/crius/offline/offline_profiler.py
+index 5e20077..7f68cb0 100644
+--- a/crius/offline/offline_profiler.py
++++ b/crius/offline/offline_profiler.py
+@@ -790,7 +790,7 @@ class CriusOfflineDataManager:
+         if opcode == "all_reduce":
+             op_func = self.configs.allreduce_op_func
+         
+-        def __setup(world_size: int, rank: int, local_rank: int, backend: str = "nccl"):
++        def __setup(world_size: int, rank: int, local_rank: int, backend: str = "hccl"):
+             """ Initialize the distributed environment. """
+             torch.distributed.init_process_group(world_size=world_size, rank=rank, backend=backend)
+             torch.cuda.set_device(local_rank)
+@@ -810,7 +810,7 @@ class CriusOfflineDataManager:
+         rank = int(os.environ["RANK"])
+         local_rank = int(os.environ["LOCAL_RANK"])
+         num_nodes = (world_size - 1) // local_world_size + 1
+-        __setup(world_size=world_size, rank=rank, local_rank=local_rank, backend="nccl")
++        __setup(world_size=world_size, rank=rank, local_rank=local_rank, backend="hccl")
+ 
+         for tensor_size in comm_data_sizes:
+             query_key = OfflineDataRecorder.get_query_key(
+diff --git a/crius/train_backend/megatron/gpt_model.py b/crius/train_backend/megatron/gpt_model.py
+index d70dd01..3e3bb4e 100644
+--- a/crius/train_backend/megatron/gpt_model.py
++++ b/crius/train_backend/megatron/gpt_model.py
+@@ -235,27 +235,3 @@ class GPTModel(LanguageModule):
+         elif self.post_process:
+             return self.output_layer.weight
+         return None
+-
+-    def compute_language_model_loss(self, labels: Tensor, logits: Tensor) -> Tensor:
+-        """(Compilable) Computes the language model loss (Cross entropy across vocabulary)
+-
+-        Args:
+-            labels (Tensor): The labels of dimension [batch size, seq length]
+-            logits (Tensor): The final logits returned by the output layer of the transformer model
+-
+-        Returns:
+-            Tensor: Loss tensor of dimensions [batch size, sequence_length]
+-
+-        TODO(chunyu): Support cross_entropy_loss_fusion (currently incompatible).
+-        """
+-
+-        # [b s] => [s b]
+-        labels = labels.transpose(0, 1).contiguous()
+-        # [s, b, vocab] -> [s, vocab, b]
+-        logits = logits.transpose(1, 2).contiguous()    
+-        torch_loss_func = torch.nn.CrossEntropyLoss()
+-        loss = torch_loss_func(logits, labels)
+-
+-        # [s b] => [b, s]
+-        # loss = loss.transpose(0, 1).contiguous()
+-        return loss        
+diff --git a/crius/train_backend/megatron/layers.py b/crius/train_backend/megatron/layers.py
+index aacf698..c738c78 100644
+--- a/crius/train_backend/megatron/layers.py
++++ b/crius/train_backend/megatron/layers.py
+@@ -308,5 +308,6 @@ def _reduce(input_):
+         return input_
+ 
+     # All-reduce.
+-    torch.distributed.all_reduce(input_.contiguous(), group=group)
++    input_ = input_.contiguous()
++    torch.distributed.all_reduce(input_, group=group)
+     return input_
+diff --git a/crius/train_backend/megatron/utils.py b/crius/train_backend/megatron/utils.py
+index f1f923f..346e076 100644
+--- a/crius/train_backend/megatron/utils.py
++++ b/crius/train_backend/megatron/utils.py
+@@ -93,7 +93,7 @@ def initialize_distributed(
+     device_id = torch.device(f'cuda:{local_rank}')
+     global_rank = int(os.environ['RANK'])
+     torch.cuda.set_device(local_rank)
+-    torch.distributed.init_process_group(world_size=torchrun_world_size, rank=global_rank, backend="nccl")
++    torch.distributed.init_process_group(world_size=torchrun_world_size, rank=global_rank, backend="hccl")
+ 
+     # Megatron core distributed training initialization
+     parallel_state.initialize_model_parallel(
+diff --git a/scripts/bench_megatron.py b/scripts/bench_megatron.py
+index 4d01eab..ca9f63a 100644
+--- a/scripts/bench_megatron.py
++++ b/scripts/bench_megatron.py
+@@ -7,12 +7,8 @@ from functools import partial
+ from typing import Any
+ 
+ 
+-def enable_mlu_backend() -> None:
+-    try:
+-        import torch_mlu  # noqa: F401
+-    except ModuleNotFoundError as exc:
+-        if exc.name != "torch_mlu":
+-            raise
++def enable_npu_backend() -> None:
++    import torch_npu  # noqa: F401
+ 
+ 
+ def default_peak_fp16_tflops() -> float:
+@@ -103,7 +99,7 @@ def main() -> int:
+     import torch
+     from torch import nn
+ 
+-    enable_mlu_backend()
++    enable_npu_backend()
+ 
+     from megatron.core import mpu
+     from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
+@@ -112,6 +108,7 @@ def main() -> int:
+ 
+     from crius.global_envs import global_configs
+     from crius.train_backend.megatron.gpt_model import GPTModel
++    from crius.train_backend.megatron.layers import ColumnParallelLinear, RowParallelLinear
+     from crius.train_backend.megatron.training.trainer import ModelType, Trainer
+     from crius.train_backend.megatron.training.utils import (
+         get_input_batch,
+@@ -136,7 +133,7 @@ def main() -> int:
+     seq_len = args.seq_len
+     num_micro_batches = args.num_micro_batches
+     dtype = torch.float16
+-    device = "mlu"
++    device = "npu"
+     global_configs.training_backend = "megatron"
+     global_configs.current_device = torch.device(device)
+     global_configs.tensor_model_parallel_size = args.tp_degree
+@@ -193,6 +190,20 @@ def main() -> int:
+         vocab_size=args.vocab_size,
+         device=device,
+     )
++    if megatron_config.perform_initialization:
++        with torch.no_grad():
++            for layer in model.modules():
++                if isinstance(layer, ColumnParallelLinear):
++                    megatron_config.init_method(layer.weight)
++                elif isinstance(layer, RowParallelLinear):
++                    megatron_config.output_layer_init_method(layer.weight)
++                else:
++                    continue
++                if layer.bias is not None:
++                    torch.nn.init.zeros_(layer.bias)
++
++    from arena_ascend_vocab_check import validate_training_model
++    validate_training_model(model)
+     model = setup_model(model)
+ 
+     train_data_iterator = get_train_data_iterator(
+diff --git a/scripts/bench_parallel_tuner.py b/scripts/bench_parallel_tuner.py
+index c51aa5a..5f041f7 100644
+--- a/scripts/bench_parallel_tuner.py
++++ b/scripts/bench_parallel_tuner.py
+@@ -5,12 +5,8 @@ import argparse
+ from typing import Any
+ 
+ 
+-def enable_mlu_backend() -> None:
+-    try:
+-        import torch_mlu  # noqa: F401
+-    except ModuleNotFoundError as exc:
+-        if exc.name != "torch_mlu":
+-            raise
++def enable_npu_backend() -> None:
++    import torch_npu  # noqa: F401
+ 
+ 
+ def parse_args() -> argparse.Namespace:
+@@ -91,7 +87,7 @@ def main() -> int:
+     import torch
+     from torch import nn
+ 
+-    enable_mlu_backend()
++    enable_npu_backend()
+ 
+     from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
+     from megatron.core.transformer.transformer_config import TransformerConfig
+@@ -136,7 +132,7 @@ def main() -> int:
+             "Shape propagation currently hangs in CPU mode, or is probably extremely slow. "
+             "Using shadow model loader with an MLU fake device."
+         )
+-        device = "mlu"
++        device = "npu"
+         global_configs.current_device = torch.device(device)
+         global_configs.use_shadow_model_loader = True
+ 
+@@ -154,7 +150,7 @@ def main() -> int:
+     global_configs.comm_op_insert_rules = {
+         "all_reduce:tp:forward": {
+             "after_markers": ["self_attention_linear_proj_weight", "mlp_linear_fc2_weight"],
+-            "after_nodes": ["contiguous"],
++            "after_nodes": ["matmul"],
+             "interval": 1,
+             "pass": "forward",
+             "parallelism": "tp",
+@@ -169,8 +165,8 @@ def main() -> int:
+         "all_reduce:tp:backward": {
+             "after_markers": [],
+             "after_nodes": ["weight_grad"],
+-            "skip_first_n": 4,
+-            "interval": 4,
++            "skip_first_n": 0,
++            "interval": 2,
+             "pass": "backward",
+             "parallelism": "tp",
+         },

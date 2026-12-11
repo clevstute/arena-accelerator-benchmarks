@@ -1,0 +1,60 @@
+{
+  "selected_before_training": "pp2_uniform",
+  "forward_backward_ms": {
+    "tp2": 154.80983964545385,
+    "pp2_auto": 104.08169429217065,
+    "pp2_uniform": 99.5862351996558
+  },
+  "price_sha256": "f1c26d3c5d44c118deaeb7cc23b16e6570b8da30610fec22297b330010802b66",
+  "scored_inputs": {
+    "tp2": {
+      "stage_inputs_ms": [[7.4971648254564816, 31.205295085906982]],
+      "p2p_ms": [],
+      "original_backward_ms": [8.080124327114653],
+      "estimate_ms": 154.80983964545385
+    },
+    "pp2_auto": {
+      "stage_inputs_ms": [[4.494685683931622, 18.58476972579956], [2.434802834476743, 11.109400033950806]],
+      "p2p_ms": [[0.4814453125, 0.46337890625, 0.58984375]],
+      "original_backward_ms": [5.7880200275353015, 4.966911507504326],
+      "estimate_ms": 104.08169429217065
+    },
+    "pp2_uniform": {
+      "stage_inputs_ms": [[3.035097122192383, 13.384094953536987], [3.8943913962159833, 16.218780517578125]],
+      "p2p_ms": [[0.4814453125, 0.46337890625, 0.58984375]],
+      "original_backward_ms": [3.858680018356869, 6.896251516682759],
+      "estimate_ms": 99.5862351996558
+    }
+  },
+  "candidate_layouts": {
+    "tp2": {"tp_pp_dp": [2, 1, 1], "stage_layers": [4]},
+    "pp2_auto": {"tp_pp_dp": [1, 2, 1], "stage_layers": [3, 1]},
+    "pp2_uniform": {"tp_pp_dp": [1, 2, 1], "stage_layers": [2, 2]}
+  },
+  "transport": "native_hccl",
+  "measured": {
+    "tp2": {
+      "forward_backward_ms": 312.20831871032715,
+      "full_step_ms": 394.5369452238083,
+      "tokens_per_second": 5190.895364281372,
+      "verified_optimizer_updates_per_rank": 7
+    },
+    "pp2_auto": {
+      "forward_backward_ms": 201.53512954711914,
+      "full_step_ms": 303.0914306640625,
+      "tokens_per_second": 6757.036962453557,
+      "verified_optimizer_updates_per_rank": 7
+    },
+    "pp2_uniform": {
+      "forward_backward_ms": 144.03958320617676,
+      "full_step_ms": 222.30307161808014,
+      "tokens_per_second": 9212.648233302387,
+      "verified_optimizer_updates_per_rank": 7
+    }
+  },
+  "measured_forward_backward_winner": "pp2_uniform",
+  "measured_full_step_winner": "pp2_uniform",
+  "ranking_matches": true,
+  "pp2_minus_tp2_estimated_ms": -50.728145353283196,
+  "pp2_minus_tp2_measured_ms": -110.67318916320801
+}

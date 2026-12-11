@@ -1,0 +1,54 @@
+# Upstream Megatron-LM 90cd925ed0842afd709b4bf63c56ee889f03323e
+diff --git a/megatron/core/optimizer/clip_grads.py b/megatron/core/optimizer/clip_grads.py
+index 708ccd0..2c688b4 100644
+--- a/megatron/core/optimizer/clip_grads.py
++++ b/megatron/core/optimizer/clip_grads.py
+@@ -139,7 +139,7 @@ def clip_grad_by_total_norm_fp32(
+     grads = []
+     for param in parameters:
+         if param.grad is not None:
+-            assert param.grad.type() == 'torch.cuda.FloatTensor'
++            assert param.grad.device.type in ('cuda', 'mlu', 'npu') and param.grad.dtype == torch.float32
+             grads.append(param.grad.detach())
+ 
+     # Scale.
+diff --git a/megatron/core/optimizer/optimizer.py b/megatron/core/optimizer/optimizer.py
+index 4d2b1af..bdbbd72 100644
+--- a/megatron/core/optimizer/optimizer.py
++++ b/megatron/core/optimizer/optimizer.py
+@@ -499,7 +499,9 @@ class Float16OptimizerWithFloat16Params(MixedPrecisionOptimizer):
+                 if param.requires_grad:
+ 
+                     # float16 params:
+-                    if param.type() in ['torch.cuda.HalfTensor', 'torch.cuda.BFloat16Tensor']:
++                    if param.device.type in ('cuda', 'mlu', 'npu') and param.dtype in (
++                        torch.float16, torch.bfloat16
++                    ):
+                         float16_params_this_group.append(param)
+                         # Create a copy
+                         main_param = param.detach().clone().float()
+@@ -515,7 +517,7 @@ class Float16OptimizerWithFloat16Params(MixedPrecisionOptimizer):
+                         if param in self.optimizer.state:
+                             self.optimizer.state[main_param] = self.optimizer.state.pop(param)
+                     # fp32 params.
+-                    elif param.type() == 'torch.cuda.FloatTensor':
++                    elif param.device.type in ('cuda', 'mlu', 'npu') and param.dtype == torch.float32:
+                         fp32_params_this_group.append(param)
+                         param_group['params'][i] = param
+ 
+diff --git a/megatron/core/tensor_parallel/random.py b/megatron/core/tensor_parallel/random.py
+index 3724f81..0278549 100644
+--- a/megatron/core/tensor_parallel/random.py
++++ b/megatron/core/tensor_parallel/random.py
+@@ -35,6 +35,11 @@ def _set_cuda_rng_state(new_state, device=-1):
+     with a single change: the input state is not cloned. Cloning caused
+     major performance issues for +4 GPU cases.
+     """
++    # TorchNPU uses a separate table of device generators.
++    if hasattr(torch, 'npu'):
++        torch.npu.set_rng_state(new_state, 'npu' if device == -1 else device)
++        return
++
+     if hasattr(_C, '_cuda_setRNGState') and callable(_C._cuda_setRNGState):
+         # older PyTorch
+         def cb():
