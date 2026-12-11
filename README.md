@@ -43,8 +43,8 @@ bash platform/tests/mr-v100/run-test5.sh
 | `tp2`，`2/1/1 [4]` | 481.09 | 492.35 | 581.61 |
 | `pp2_auto`，`1/2/1 [3,1]` | 511.58 | 543.73 | 643.94 |
 
-相比同轮 `pp2_auto`，`tp2` 的实测前后向少 51.39 ms（9.45%），完整步少 62.33 ms（9.68%）。Arena 估算两者的前后向差距为 30.49 ms。新版 [结题测试报告（368e096 真机复跑）](platform/reports/天数MR-V100结题测试报告-368e096.docx) 记录本次代码改动、运行步骤和对照结果。完整结果字段见 [复跑结果 JSON](platform/results/test5-mr-v100-368e096.json)。
+相比同轮 `pp2_auto`，`tp2` 的实测前后向少 51.39 ms（9.45%），完整步少 62.33 ms（9.68%）。Arena 估算两者的前后向差距为 30.49 ms。新版 [测试报告（368e096 真机复跑）](platform/reports/天数MR-V100终次测试报告.docx) 记录本次代码改动、运行步骤和对照结果。完整结果字段见 [复跑结果 JSON](platform/results/test5-mr-v100-368e096.json)。
 
 ## 历史记录
 
-早期三候选测试保留在 [历史结题测试报告（2026 年 11 月 26 日）](platform/reports/天数MR-V100结题测试报告.docx) 和 [控制台摘要](platform/results/summary-from-console.json)。
+早期三候选测试保留在 [历史结题测试报告（2026 年 11 月 26 日）](platform/reports/天数MR-V100初次测试报告.docx) 和 [控制台摘要](platform/results/summary-from-console.json)。
