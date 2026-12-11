@@ -11,3 +11,5 @@
 | `megatron/core/optimizer/clip_grads.py` | 梯度裁剪接受位于 CUDA 或 MLU 上的 FP32 梯度。 |
 
 这两处是准备寒武纪训练环境时应用的源码补丁，天数复用了该工作树。天数阶段新增的固定 loss scale 及 inverse loss scale 的逻辑由训练回放脚本在运行时应用。数据集扩展在 CoreX 容器内为当前 Python 版本编译。
+
+源码的逐行补丁和天数测试口径见 [独立复现说明](../crius-torch/TEST5-SOURCE.md)。

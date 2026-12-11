@@ -8,7 +8,7 @@
 | [Megatron-LM/](Megatron-LM/) | 配套的 Megatron-LM 源码，包含准备寒武纪训练环境时应用的优化器补丁。[来源及改动](Megatron-LM/TEST5-SOURCE.md) |
 | [platform/](platform/) | 天数主机配置、适配和测试脚本、历史报告及日志摘要。 |
 
-两套源码由固定的上游提交和有记录的实验改动重建。从本分支运行时，脚本直接复制这两个源码目录到工作区，并在运行副本中编译依赖。历史实测结果和此目录布局的本次验证状态见下文。
+两套源码由固定的上游提交和有记录的实验改动重建。从本分支运行时，脚本直接复制这两个源码目录到工作区，并在运行副本中编译依赖。如果要从学长的上游仓库重建源码，或自行编写测试脚本，请参阅 [独立复现说明](crius-torch/TEST5-SOURCE.md)。
 
 ## 执行测试五
 
@@ -20,7 +20,7 @@
 cp platform/config/node.env.example ~/arena-mrv100-node.env
 # 按主机情况编辑工作目录和 CoreX 驱动路径
 source ~/arena-mrv100-node.env
-docker pull "$ARENA_MR_IMAGE"
+docker image inspect "$ARENA_MR_IMAGE" >/dev/null 2>&1 || docker pull "$ARENA_MR_IMAGE"
 bash platform/tests/mr-v100/run-test5.sh
 ```
 
@@ -34,8 +34,15 @@ bash platform/tests/mr-v100/run-test5.sh
 
 如需复用阶段诊断，可运行 `bash platform/tests/mr-v100/run-test5.sh --stage-diagnosis /path/to/diagnosis`。诊断目录和其中的 `source-directory.txt` 指向的工作目录需仍然可读。
 
-## 历史结果
+## 双 MR-V100 复跑结果
 
-双 MR-V100 的 T1 真机运行中，Arena 预测选中 `2/1/1 [4]`，独立训练回放也得到同一布局最快。该次两候选前后向实测约为 490.84 ms 和 543.50 ms。仓库重排后的入口已经过静态检查和模拟调用验证，尚待在 MR-V100 真机复跑。
+源码提交 `368e096111840aa12634e9b11c3bd0dc632fd510` 在双 MR-V100 上复跑通过。Arena 选中 `tp2`，独立训练回放中该布局的前后向耗时也最短。`ranking_matches` 为 `true`。
 
-更早的三候选测试有单独的[结题测试报告](platform/reports/天数MR-V100结题测试报告.docx)和[控制台摘要](platform/results/summary-from-console.json)。
+| 布局 | Arena 估算前后向（ms） | 实测前后向（ms） | 实测完整步（ms） |
+| --- | ---: | ---: | ---: |
+| `tp2`，`2/1/1 [4]` | 481.09 | 492.35 | 581.61 |
+| `pp2_auto`，`1/2/1 [3,1]` | 511.58 | 543.73 | 643.94 |
+
+相比同轮 `pp2_auto`，`tp2` 的实测前后向少 51.39 ms（9.45%），完整步少 62.33 ms（9.68%）。Arena 估算两者的前后向差距为 30.49 ms。原始字段见 [本次复跑结果](platform/results/test5-mr-v100-368e096.json)。
+
+更早的三候选测试有单独的 [结题测试报告](platform/reports/天数MR-V100结题测试报告.docx) 和 [控制台摘要](platform/results/summary-from-console.json)。

@@ -1,0 +1,22 @@
+{
+  "selected_before_training": "tp2",
+  "forward_backward_ms": {
+    "tp2": 481.0905869572503,
+    "pp2_auto": 511.5769770571164
+  },
+  "price_sha256": "ab9cc53114d042c105d1ddd48c2de0d4865496eb57bc03ff1616078ff28910dc",
+  "measured": {
+    "tp2": {
+      "forward_backward_ms": 492.34633445739746,
+      "full_step_ms": 581.6070675849915
+    },
+    "pp2_auto": {
+      "forward_backward_ms": 543.7335968017578,
+      "full_step_ms": 643.9380407333374
+    }
+  },
+  "measured_forward_backward_winner": "tp2",
+  "ranking_matches": true,
+  "pp2_minus_tp2_estimated_ms": 30.48639009986607,
+  "pp2_minus_tp2_measured_ms": 51.38726234436035
+}
