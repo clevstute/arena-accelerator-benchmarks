@@ -1,0 +1,549 @@
+diff --git a/crius/core/profiler.py b/crius/core/profiler.py
+index 2128a0d..0abafc2 100644
+--- a/crius/core/profiler.py
++++ b/crius/core/profiler.py
+@@ -552,6 +552,29 @@ class CriusDistProfiler:
+ 
+             t_fw = np.max(fw_lats) * (num_microbatches - 1) + np.sum(fw_lats)
+             return t_fw
++
++        if num_stages == 2 and len(p2p_latencies) == 1:
++            # Model the non-overlapping two-stage 1F1B exchange sequence.
++            # The first exchange is forward-only, the middle exchanges
++            # carry an activation and a gradient, and the last is backward-only.
++            f0, b0 = stage_latencies[0][:2]
++            f1, b1 = stage_latencies[1][:2]
++            send_activation, send_gradient, exchange = p2p_latencies[0][:3]
++            stage1_work = f1 + b1
++
++            latency = f0 + send_activation
++            if num_microbatches == 1:
++                latency += stage1_work
++            else:
++                # Stage 0 can do one extra forward before it needs gradient 0.
++                latency += max(f0, stage1_work) + exchange
++                latency += (num_microbatches - 2) * (max(f0 + b0, stage1_work) + exchange)
++                # After the final bidirectional exchange, stage 0 can do
++                # its penultimate backward while stage 1 handles the last batch.
++                latency += max(b0, stage1_work)
++
++            return latency + send_gradient + b0 + np.max(grad_sync_latencies)
++
+         
+         # We prepend all recv latencies to the corresponded stage latencies
+         # Each send-recv pair of stage i and i + 1 is half-sharded for each.
+diff --git a/crius/train_backend/megatron/attention.py b/crius/train_backend/megatron/attention.py
+index 5c66550..a1340e4 100644
+--- a/crius/train_backend/megatron/attention.py
++++ b/crius/train_backend/megatron/attention.py
+@@ -339,9 +339,8 @@ class DotProductAttention(MegatronModule):
+         # seem a bit unusual, but is taken from the original Transformer paper.
+ 
+         if not self.config.sequence_parallel:
+-            # with tensor_parallel.random.get_cuda_rng_tracker().fork():
+-            # NOTE: We give up rng tracker (necessary for tensor correctness) for compilation
+-            attention_probs = self.attention_dropout(attention_probs)
++            with tensor_parallel.get_cuda_rng_tracker().fork():
++                attention_probs = self.attention_dropout(attention_probs)
+         else:
+             attention_probs = self.attention_dropout(attention_probs)
+ 
+diff --git a/crius/train_backend/megatron/gpt_model.py b/crius/train_backend/megatron/gpt_model.py
+index d70dd01..3e3bb4e 100644
+--- a/crius/train_backend/megatron/gpt_model.py
++++ b/crius/train_backend/megatron/gpt_model.py
+@@ -235,27 +235,3 @@ class GPTModel(LanguageModule):
+         elif self.post_process:
+             return self.output_layer.weight
+         return None
+-
+-    def compute_language_model_loss(self, labels: Tensor, logits: Tensor) -> Tensor:
+-        """(Compilable) Computes the language model loss (Cross entropy across vocabulary)
+-
+-        Args:
+-            labels (Tensor): The labels of dimension [batch size, seq length]
+-            logits (Tensor): The final logits returned by the output layer of the transformer model
+-
+-        Returns:
+-            Tensor: Loss tensor of dimensions [batch size, sequence_length]
+-
+-        TODO(chunyu): Support cross_entropy_loss_fusion (currently incompatible).
+-        """
+-
+-        # [b s] => [s b]
+-        labels = labels.transpose(0, 1).contiguous()
+-        # [s, b, vocab] -> [s, vocab, b]
+-        logits = logits.transpose(1, 2).contiguous()    
+-        torch_loss_func = torch.nn.CrossEntropyLoss()
+-        loss = torch_loss_func(logits, labels)
+-
+-        # [s b] => [b, s]
+-        # loss = loss.transpose(0, 1).contiguous()
+-        return loss        
+diff --git a/crius/train_backend/megatron/layers.py b/crius/train_backend/megatron/layers.py
+index aacf698..c738c78 100644
+--- a/crius/train_backend/megatron/layers.py
++++ b/crius/train_backend/megatron/layers.py
+@@ -308,5 +308,6 @@ def _reduce(input_):
+         return input_
+ 
+     # All-reduce.
+-    torch.distributed.all_reduce(input_.contiguous(), group=group)
++    input_ = input_.contiguous()
++    torch.distributed.all_reduce(input_, group=group)
+     return input_
+diff --git a/crius/train_backend/megatron/training/p2p_communication.py b/crius/train_backend/megatron/training/p2p_communication.py
+index fb2e4e7..42f2c68 100644
+--- a/crius/train_backend/megatron/training/p2p_communication.py
++++ b/crius/train_backend/megatron/training/p2p_communication.py
+@@ -1,3 +1,4 @@
++from arena_s3000_device import DEVICE, accelerator
+ #!/usr/bin/env python3
+ # -*- coding:utf-8 -*-
+ # Author: Chunyu Xue
+@@ -49,19 +50,19 @@ def _communicate_shapes(tensor_send_next, tensor_send_prev, recv_prev, recv_next
+     send_next_shape_tensor = None
+     if recv_prev:
+         recv_prev_shape_tensor = torch.empty(
+-            (3), device=torch.cuda.current_device(), dtype=torch.int64
++            (3), device=DEVICE, dtype=torch.int64
+         )
+     if recv_next:
+         recv_next_shape_tensor = torch.empty(
+-            (3), device=torch.cuda.current_device(), dtype=torch.int64
++            (3), device=DEVICE, dtype=torch.int64
+         )
+     if tensor_send_prev is not None:
+         send_prev_shape_tensor = torch.tensor(
+-            tensor_send_prev.size(), device=torch.cuda.current_device(), dtype=torch.int64
++            tensor_send_prev.size(), device=DEVICE, dtype=torch.int64
+         )
+     if tensor_send_next is not None:
+         send_next_shape_tensor = torch.tensor(
+-            tensor_send_next.size(), device=torch.cuda.current_device(), dtype=torch.int64
++            tensor_send_next.size(), device=DEVICE, dtype=torch.int64
+         )
+ 
+     if config.use_ring_exchange_p2p:
+@@ -109,7 +110,7 @@ def _communicate_shapes(tensor_send_next, tensor_send_prev, recv_prev, recv_next
+ 
+         # To protect against race condition when using batch_isend_irecv().
+         # should take this out once the bug with batch_isend_irecv is resolved.
+-        torch.cuda.synchronize()
++        accelerator.synchronize()
+ 
+     recv_prev_shape = [0, 0, 0]
+     if recv_prev_shape_tensor is not None:
+@@ -292,7 +293,7 @@ def _communicate(
+         return torch.empty(
+             recv_prev_shape,
+             requires_grad=True,
+-            device=torch.cuda.current_device(),
++            device=DEVICE,
+             dtype=config.pipeline_dtype,
+         )
+ 
+@@ -300,7 +301,7 @@ def _communicate(
+         return torch.empty(
+             recv_next_shape,
+             requires_grad=True,
+-            device=torch.cuda.current_device(),
++            device=DEVICE,
+             dtype=config.pipeline_dtype,
+         )
+ 
+@@ -390,7 +391,7 @@ def _communicate(
+     if config.batch_p2p_comm and config.batch_p2p_sync:
+         # To protect against race condition when using batch_isend_irecv().
+         # User should assert that we have a modern enough PyTorch to not need this
+-        torch.cuda.synchronize()
++        accelerator.synchronize()
+ 
+     def _handle_tensor_list(x):
+         """This basically handles all the cases that we expect to see. Either the list None,
+diff --git a/crius/train_backend/megatron/training/schedules.py b/crius/train_backend/megatron/training/schedules.py
+index dcf0d00..4c932bb 100644
+--- a/crius/train_backend/megatron/training/schedules.py
++++ b/crius/train_backend/megatron/training/schedules.py
+@@ -1,3 +1,4 @@
++from arena_s3000_device import DEVICE, accelerator
+ #!/usr/bin/env python3
+ # -*- coding:utf-8 -*-
+ # Author: Chunyu Xue
+@@ -141,7 +142,7 @@ def forward_backward_pipelining_without_interleaving(
+     # Input, output tensors only need to be saved when doing backward passes
+     input_tensors = None
+     output_tensors = None
+-    total_num_tokens = torch.tensor(0, dtype=torch.int).cuda()
++    total_num_tokens = torch.tensor(0, dtype=torch.int).to(DEVICE)
+ 
+     if not forward_only:
+         input_tensors = []
+@@ -356,7 +357,7 @@ def recv_forward(tensor_shapes, config):
+                 input_tensor_ = torch.empty(
+                     tensor_shape,
+                     requires_grad=True,
+-                    device=torch.cuda.current_device(),
++                    device=DEVICE,
+                     dtype=config.pipeline_dtype,
+                 )
+                 input_tensors.append(input_tensor_)
+@@ -402,7 +403,7 @@ def recv_backward(tensor_shapes, config):
+                 input_tensor_ = torch.empty(
+                     tensor_shape,
+                     requires_grad=True,
+-                    device=torch.cuda.current_device(),
++                    device=DEVICE,
+                     dtype=config.pipeline_dtype,
+                 )
+                 output_tensor_grads.append(input_tensor_)
+@@ -479,7 +480,7 @@ def send_forward_recv_backward(output_tensors, tensor_shapes, config):
+                 input_tensor_ = torch.empty(
+                     tensor_shape,
+                     requires_grad=True,
+-                    device=torch.cuda.current_device(),
++                    device=DEVICE,
+                     dtype=config.pipeline_dtype,
+                 )
+                 output_tensor_grads.append(input_tensor_)
+@@ -530,7 +531,7 @@ def send_backward_recv_forward(input_tensor_grads, tensor_shapes, config):
+                 input_tensor_ = torch.empty(
+                     tensor_shape,
+                     requires_grad=True,
+-                    device=torch.cuda.current_device(),
++                    device=DEVICE,
+                     dtype=config.pipeline_dtype,
+                 )
+                 input_tensors.append(input_tensor_)
+diff --git a/crius/train_backend/megatron/training/trainer.py b/crius/train_backend/megatron/training/trainer.py
+index 45c4e17..a56e4b3 100644
+--- a/crius/train_backend/megatron/training/trainer.py
++++ b/crius/train_backend/megatron/training/trainer.py
+@@ -1,3 +1,4 @@
++from arena_s3000_device import DEVICE, accelerator
+ #!/usr/bin/env python3
+ # -*- coding:utf-8 -*-
+ # Author: Chunyu Xue
+@@ -176,7 +177,7 @@ class Trainer:
+             )
+             self.opt_param_scheduler.step(increment=increment)
+         
+-        torch.cuda.synchronize()
++        accelerator.synchronize()
+         torch.distributed.barrier()
+         return (tr_loss, ) if last_stage else (None, )
+ 
+@@ -277,7 +278,7 @@ class Trainer:
+                 if param.grad is not None:
+                     main_grads.append(param.grad.data)
+ 
+-        found_inf = torch.tensor([0.0], dtype=torch.float, device='cuda')
++        found_inf = torch.tensor([0.0], dtype=torch.float, device=DEVICE)
+         torch._amp_foreach_non_finite_check_and_unscale_(
+             main_grads, found_inf, self.optimizer.grad_scaler.inv_scale,
+         )
+diff --git a/crius/train_backend/megatron/training/utils.py b/crius/train_backend/megatron/training/utils.py
+index a8933fc..99157cb 100644
+--- a/crius/train_backend/megatron/training/utils.py
++++ b/crius/train_backend/megatron/training/utils.py
+@@ -1,3 +1,4 @@
++from arena_s3000_device import DEVICE, accelerator
+ #!/usr/bin/env python3
+ # -*- coding:utf-8 -*-
+ # Author: Chunyu Xue
+@@ -54,7 +55,7 @@ def setup_model(model: MegatronModule, wrap_with_ddp: bool = True) -> List[Megat
+     
+     # GPU allocation
+     for model_module in model:
+-        model_module.cuda(torch.cuda.current_device())
++        model_module.to(DEVICE)
+ 
+     # FP16 conversion
+     if (
+@@ -63,7 +64,7 @@ def setup_model(model: MegatronModule, wrap_with_ddp: bool = True) -> List[Megat
+     ):
+         model = [Float16Module(megatron_config, model_module) for model_module in model]
+         # Empty CUDA cache released by FP16 conversion
+-        torch.cuda.empty_cache()
++        accelerator.empty_cache()
+ 
+     if wrap_with_ddp:
+         ddp_config = DistributedDataParallelConfig(
+@@ -359,12 +360,12 @@ def get_batch_on_this_tp_rank(
+ 
+         # Construct batch
+         batch = {
+-            "tokens": data["tokens"].cuda(non_blocking = True),
+-            "labels": data["labels"].cuda(non_blocking = True),
+-            "loss_mask": data["loss_mask"].cuda(non_blocking = True),
++            "tokens": data["tokens"].to(DEVICE, non_blocking = True),
++            "labels": data["labels"].to(DEVICE, non_blocking = True),
++            "loss_mask": data["loss_mask"].to(DEVICE, non_blocking = True),
+             "attention_mask": None if "attention_mask" not in data \
+-                else data["attention_mask"].cuda(non_blocking = True),
+-            "position_ids": data["position_ids"].cuda(non_blocking = True)
++                else data["attention_mask"].to(DEVICE, non_blocking = True),
++            "position_ids": data["position_ids"].to(DEVICE, non_blocking = True)
+         }
+ 
+         # Broadcast data to other ranks
+@@ -392,19 +393,19 @@ def get_batch_on_this_tp_rank(
+         # Other ranks within tensor parallel
+         # Placeholders
+         tokens = torch.empty(
+-            (micro_batch_size, seq_len), dtype=torch.int64, device=torch.cuda.current_device(),
++            (micro_batch_size, seq_len), dtype=torch.int64, device=DEVICE,
+         )
+         labels = torch.empty(
+-            (micro_batch_size, seq_len), dtype=torch.int64, device=torch.cuda.current_device(),
++            (micro_batch_size, seq_len), dtype=torch.int64, device=DEVICE,
+         )
+         loss_mask = torch.empty(
+-            (micro_batch_size, seq_len), dtype=torch.float32, device=torch.cuda.current_device(),
++            (micro_batch_size, seq_len), dtype=torch.float32, device=DEVICE,
+         )
+         position_ids = torch.empty(
+-            (micro_batch_size, seq_len), dtype=torch.int64, device=torch.cuda.current_device(),
++            (micro_batch_size, seq_len), dtype=torch.int64, device=DEVICE,
+         )
+         attention_mask=torch.empty(
+-            (micro_batch_size, 1, seq_len, seq_len), dtype=torch.bool, device=torch.cuda.current_device(),
++            (micro_batch_size, 1, seq_len, seq_len), dtype=torch.bool, device=DEVICE,
+         ) if create_attention_mask_in_dataloader else None
+ 
+         # Receive data from rank 0
+@@ -498,10 +499,10 @@ class TimeRecord:
+     elapsed: float = None
+     """ Elapsed time of the operation. """
+ 
+-    start_event: torch.cuda.Event = None
++    start_event: accelerator.Event = None
+     """ CUDA event to start the timing. """
+ 
+-    stop_event: torch.cuda.Event = None
++    stop_event: accelerator.Event = None
+     """ CUDA event to stop the timing. """
+ 
+     def __post_init__(self):
+@@ -529,7 +530,7 @@ class Timer:
+             # Synchronize all ranks
+             torch.distributed.barrier(group=self._barrier_group)
+         # Synchronize local cuda events
+-        torch.cuda.synchronize()
++        accelerator.synchronize()
+ 
+     def start(self, opcode: str, use_cuda_event: bool = False, barrier: bool = False):
+         """ Start a timer operation. 
+@@ -539,7 +540,7 @@ class Timer:
+         
+         Args:
+             opcode: The opcode as the identification of the operation to be timed.
+-            use_cuda_event: Use `torch.cuda.Event()` to record the elapsed time of a GPU computation.
++            use_cuda_event: Use `accelerator.Event()` to record the elapsed time of a GPU computation.
+                              Compared to `barrier` option, this can measure the time cost of a GPU computation
+                              more precisely.
+             barrier: Use `torch.distributed.barrier()` to synchronize all ranks in the barrier group.
+@@ -561,8 +562,8 @@ class Timer:
+             # This directly measures the execution time of all kernels from the target operation
+             time_record = TimeRecord(
+                 opcode=opcode,
+-                start_event=torch.cuda.Event(enable_timing=True),
+-                stop_event=torch.cuda.Event(enable_timing=True),
++                start_event=accelerator.Event(enable_timing=True),
++                stop_event=accelerator.Event(enable_timing=True),
+             )
+             time_record.start_event.record()
+         else:
+@@ -590,7 +591,7 @@ class Timer:
+ 
+         if use_cuda_event:
+             # Use CUDA event to measure time cost
+-            assert isinstance(self._records[opcode][-1].stop_event, torch.cuda.Event), \
++            assert isinstance(self._records[opcode][-1].stop_event, accelerator.Event), \
+                 f"The CUDA event to stop timing is not set on the last started record: " + \
+                 f"{self._records[opcode][-1].stop_event.__class__}"
+             
+@@ -599,7 +600,7 @@ class Timer:
+             # Otherwise, the following error may occur:
+             # `RuntimeError: CUDA error: device not ready. CUDA kernel errors might be asynchronously 
+             # reported at some other API call, so the stacktrace below might be incorrect`.
+-            torch.cuda.synchronize()
++            accelerator.synchronize()
+             # Get elapsed time
+             self._records[opcode][-1].elapsed = self._records[opcode][-1].start_event.elapsed_time(
+                 end_event=self._records[opcode][-1].stop_event,
+diff --git a/crius/train_backend/megatron/utils.py b/crius/train_backend/megatron/utils.py
+index f1f923f..53d1938 100644
+--- a/crius/train_backend/megatron/utils.py
++++ b/crius/train_backend/megatron/utils.py
+@@ -1,3 +1,4 @@
++from arena_s3000_device import DEVICE, accelerator
+ #!/usr/bin/env python3
+ # -*- coding:utf-8 -*-
+ # Author: Chunyu Xue
+@@ -84,16 +85,15 @@ def initialize_distributed(
+     """
+ 
+     torchrun_world_size = int(os.environ['WORLD_SIZE'])
+-    num_available_gpus = torch.cuda.device_count()
++    num_available_gpus = accelerator.device_count()
+     # if torchrun_world_size != num_available_gpus:
+     #     logger.warning(f"=========> The number of GPUs available ({num_available_gpus}) does not match the WORLD_SIZE ({torchrun_world_size}).")
+ 
+     # Torch setup for distributed training
+     local_rank = int(os.environ['LOCAL_RANK'])
+-    device_id = torch.device(f'cuda:{local_rank}')
+     global_rank = int(os.environ['RANK'])
+-    torch.cuda.set_device(local_rank)
+-    torch.distributed.init_process_group(world_size=torchrun_world_size, rank=global_rank, backend="nccl")
++    accelerator.set_device(DEVICE)
++    torch.distributed.init_process_group(world_size=torchrun_world_size, rank=global_rank, backend="gloo")
+ 
+     # Megatron core distributed training initialization
+     parallel_state.initialize_model_parallel(
+@@ -184,7 +184,7 @@ class CPUCompatibleGlobalMemoryBuffer:
+                 self.buffer[(name, dtype)] = torch.empty(
+                     required_len,
+                     dtype=dtype,
+-                    # device=torch.cuda.current_device(),
++                    # device=DEVICE,
+                     device=global_configs.current_device,
+                     requires_grad=False,
+                 )
+diff --git a/scripts/bench_megatron.py b/scripts/bench_megatron.py
+index 4d01eab..e884501 100644
+--- a/scripts/bench_megatron.py
++++ b/scripts/bench_megatron.py
+@@ -103,15 +103,16 @@ def main() -> int:
+     import torch
+     from torch import nn
+ 
+-    enable_mlu_backend()
++    from arena_s3000_device import DEVICE
+ 
+-    from megatron.core import mpu
+-    from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
++    from megatron.core import mpu, tensor_parallel
++    from megatron.core.tensor_parallel.random import get_cuda_rng_tracker, model_parallel_cuda_manual_seed
+     from megatron.core.transformer.transformer_config import TransformerConfig
+     from megatron.core.utils import get_attr_wrapped_model
+ 
+     from crius.global_envs import global_configs
+     from crius.train_backend.megatron.gpt_model import GPTModel
++    from crius.train_backend.megatron.layers import ColumnParallelLinear, RowParallelLinear
+     from crius.train_backend.megatron.training.trainer import ModelType, Trainer
+     from crius.train_backend.megatron.training.utils import (
+         get_input_batch,
+@@ -136,7 +137,7 @@ def main() -> int:
+     seq_len = args.seq_len
+     num_micro_batches = args.num_micro_batches
+     dtype = torch.float16
+-    device = "mlu"
++    device = DEVICE
+     global_configs.training_backend = "megatron"
+     global_configs.current_device = torch.device(device)
+     global_configs.tensor_model_parallel_size = args.tp_degree
+@@ -193,6 +194,23 @@ def main() -> int:
+         vocab_size=args.vocab_size,
+         device=device,
+     )
++    if megatron_config.perform_initialization:
++        with torch.no_grad():
++            for layer in model.modules():
++                if isinstance(layer, ColumnParallelLinear):
++                    with get_cuda_rng_tracker().fork():
++                        megatron_config.init_method(layer.weight)
++                    tensor_parallel.set_tensor_model_parallel_attributes(layer.weight, True, 0, 1)
++                    if layer.bias is not None:
++                        tensor_parallel.set_tensor_model_parallel_attributes(layer.bias, True, 0, 1)
++                elif isinstance(layer, RowParallelLinear):
++                    with get_cuda_rng_tracker().fork():
++                        megatron_config.output_layer_init_method(layer.weight)
++                    tensor_parallel.set_tensor_model_parallel_attributes(layer.weight, True, 1, 1)
++                else:
++                    continue
++                if layer.bias is not None:
++                    torch.nn.init.zeros_(layer.bias)
+     model = setup_model(model)
+ 
+     train_data_iterator = get_train_data_iterator(
+@@ -241,7 +259,7 @@ def main() -> int:
+         pytorch_profiler_dp_ranks=[0],
+         pytorch_profiler_tp_ranks=[0],
+     )
+-    trainer.train(metric_types=["e2e_iter_time", "mfu"])
++    trainer.train(metric_types=["train_step"])
+     return 0
+ 
+ 
+diff --git a/scripts/bench_parallel_tuner.py b/scripts/bench_parallel_tuner.py
+index c51aa5a..1d982f7 100644
+--- a/scripts/bench_parallel_tuner.py
++++ b/scripts/bench_parallel_tuner.py
+@@ -5,14 +5,6 @@ import argparse
+ from typing import Any
+ 
+ 
+-def enable_mlu_backend() -> None:
+-    try:
+-        import torch_mlu  # noqa: F401
+-    except ModuleNotFoundError as exc:
+-        if exc.name != "torch_mlu":
+-            raise
+-
+-
+ def parse_args() -> argparse.Namespace:
+     parser = argparse.ArgumentParser(
+         description="Benchmark Crius parallel tuner for a Megatron GPT workload."
+@@ -91,13 +83,12 @@ def main() -> int:
+     import torch
+     from torch import nn
+ 
+-    enable_mlu_backend()
+ 
+     from megatron.core.tensor_parallel.random import model_parallel_cuda_manual_seed
+     from megatron.core.transformer.transformer_config import TransformerConfig
+ 
+     from crius.core.tuner import CriusParallelTuner
+-    from crius.global_envs import global_configs, logger
++    from crius.global_envs import global_configs
+     from crius.loader import ModelLoader, ShadowModelLoader
+     from crius.model_parallel.utils import ParallelismPlan
+     from crius.train_backend.megatron.gpt_model import GPTModel
+@@ -131,14 +122,8 @@ def main() -> int:
+     global_configs.sequence_length = seq_len
+     global_configs.hidden_size = args.hidden_size
+ 
+-    if device == "cpu":
+-        logger.warning(
+-            "Shape propagation currently hangs in CPU mode, or is probably extremely slow. "
+-            "Using shadow model loader with an MLU fake device."
+-        )
+-        device = "mlu"
+-        global_configs.current_device = torch.device(device)
+-        global_configs.use_shadow_model_loader = True
++    global_configs.current_device = torch.device(device)
++    global_configs.use_shadow_model_loader = True
+ 
+     proto_parallelism_plan = ParallelismPlan(
+         pipeline_type="1f1b",
+@@ -154,7 +139,7 @@ def main() -> int:
+     global_configs.comm_op_insert_rules = {
+         "all_reduce:tp:forward": {
+             "after_markers": ["self_attention_linear_proj_weight", "mlp_linear_fc2_weight"],
+-            "after_nodes": ["contiguous"],
++            "after_nodes": ["matmul"],
+             "interval": 1,
+             "pass": "forward",
+             "parallelism": "tp",
+@@ -169,8 +154,8 @@ def main() -> int:
+         "all_reduce:tp:backward": {
+             "after_markers": [],
+             "after_nodes": ["weight_grad"],
+-            "skip_first_n": 4,
+-            "interval": 4,
++            "skip_first_n": 0,
++            "interval": 2,
+             "pass": "backward",
+             "parallelism": "tp",
+         },

@@ -1,0 +1,31 @@
+{
+  "crius-torch": {
+    "upstream_commit": "f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505",
+    "changed_files_sha256": {
+      "crius/core/profiler.py": "3a81be8fba429070751aa97e942c9f266c86c12379d934344159077b334b63f4",
+      "crius/train_backend/megatron/attention.py": "960ced5046b04c845689a649ed40e16dc5e100414b045a894b4889ee926c2c31",
+      "crius/train_backend/megatron/gpt_model.py": "acfcfc25916f19b6d86e493393ea595c4fb12ad069f2c9c33b459b79bcb58a1f",
+      "crius/train_backend/megatron/layers.py": "08d82e1ae33f80b6305b42a35f355ed03426cb1874113ab9c7e384e01b3c450e",
+      "crius/train_backend/megatron/training/p2p_communication.py": "66807b3a33ae4adcfcc0a4f8a88d2f319a2fac9efbffdf7a44925f9a70e3d0df",
+      "crius/train_backend/megatron/training/schedules.py": "776dcd143dd9a5b3a370dc39da020e8d8f65ccde6ace10274ac2d306829e47c6",
+      "crius/train_backend/megatron/training/trainer.py": "c5a9cf5bb609ef4db8cd3b51b0708ff3b59f511113388824afdb10478b4bc102",
+      "crius/train_backend/megatron/training/utils.py": "ef354d42ce9d57b691b785ff39ddf836889244aed5ce9d5ec94a9bbdf7f66c34",
+      "crius/train_backend/megatron/utils.py": "bb1a57153bb5f2c53a089ff08f4ae9b715468837cfefddabbd7a3ff24e8cc056",
+      "scripts/bench_megatron.py": "1e9b2b27ea2230343fe0300f62a086c835274f42c09fdb198d2cd7b23e9f5f7a",
+      "scripts/bench_parallel_tuner.py": "bcf40ace9b1472f1d9808fb910c0cde0901453e776a702c754edd5fac304fa2f"
+    }
+  },
+  "Megatron-LM": {
+    "upstream_commit": "90cd925ed0842afd709b4bf63c56ee889f03323e",
+    "changed_files_sha256": {
+      "megatron/core/distributed/param_and_grad_buffer.py": "edbec59310e09a1cac0fd160e800f627f5e9ee5e244a18c8c0bd5d36a904137d",
+      "megatron/core/optimizer/clip_grads.py": "83f19292d76702624bb55e4c39a865575128e8ad80902be9dc559fa2941e08cd",
+      "megatron/core/optimizer/grad_scaler.py": "2bf00d5682e1de99ca1680d068744e312a25b04c8efbf33b9a84625482bb7efa",
+      "megatron/core/optimizer/optimizer.py": "df6539eba20c26800771a9a1bb957e17bf188ce21f14bf47dda627a9a7b0aab1",
+      "megatron/core/pipeline_parallel/schedules.py": "d06cedd80228cece220616c53fe848f9aa76219941e17e7eb10397874c155b7a",
+      "megatron/core/tensor_parallel/random.py": "565b8a0a72b9887483043844c7b36ae746997478eb977f1a6e811b17b5fae9d2",
+      "megatron/core/transformer/module.py": "5753d61c6239d00aaf8622c497203ed749369b8ca561a5dd375f5af49fb46fd6",
+      "megatron/core/utils.py": "8ef76b48364ee6885fc2aab5d2e6581a79229e96e8facf11fa13c257db6b2849"
+    }
+  }
+}
