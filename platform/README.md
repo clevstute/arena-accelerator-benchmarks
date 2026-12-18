@@ -1,6 +1,6 @@
 # 摩尔线程 MTT S3000 · 复现测试五
 
-[返回平台首页](../README.md) · [节点配置](config/node.env.example) · [完整入口](tests/s3000/run-test5.sh) · [对照结果](results/test5-s3000-stage-probe-v2.json)
+[返回平台首页](../README.md) · [节点配置](config/node.env.example) · [完整入口](tests/s3000/run-test5.sh) · [对照结果](results/test5-s3000-1dd7449.json)
 
 以下命令都从本分支的仓库根目录执行。先用 `git rev-parse HEAD` 记下此次测试的提交。配置示例用 `cp -n` 复制，已有本地配置时会保留原文件。
 
@@ -58,12 +58,12 @@ bash platform/tests/s3000/run-test5.sh
 | 评分输入 | `stage-probe-prices.json` | 每个候选都有分阶段的反向耗时 |
 | 训练验证前的选择 | `stage-probe-selection.json` 的 `selected_before_training` | `pp2_auto` |
 | 前反向排名 | `stage-probe-result.json` 的 `ranking_matches` | `true` |
-| 完整训练步 | 比较 `measured` 下各方案的 `full_step_ms` | `pp2_auto` 最短，1,738.60 ms |
+| 完整训练步 | 比较 `measured` 下各方案的 `full_step_ms` | `pp2_auto` 最短，1,751.73 ms |
 
-每个候选的训练回放都应预热 2 步、计时 5 步，并通过两张卡各 7 次优化器更新的校验。若排名变化，先核对候选、工作负载、通信方式及采样来源，保留本轮结果与日志。耗时会随机器状态变化。
+表中耗时来自一轮双卡对照。每个候选的训练回放都应预热 2 步、计时 5 步，并通过两张卡各 7 次优化器更新的校验。若排名变化，先核对候选、工作负载、通信方式及采样来源，保留本轮结果与日志。耗时会随机器状态变化。
 
 ## 实现与结果来源
 
 [容器内流程](tests/s3000/in-container.sh) · [算子采样](tests/s3000/profile_workload.py) · [阶段探针及评分](tests/s3000/stage_trial.py) · [训练回放](tests/s3000/benchmark.py)
 
-实测来自 2026 年 12 月 7 日的双卡 v2 脚本。整理后的入口尚待双卡复跑。[对应实测脚本](https://github.com/clevstute/arena-accelerator-benchmarks/blob/596249416b16fa537c63ce464294978dbeb961d3/platform/history/arena-s3000-test5-stage-probe-selection-v2.sh)
+本次在双 S3000 上运行[提交 1dd7449 的入口](https://github.com/clevstute/arena-accelerator-benchmarks/blob/1dd7449757cbbe473e1ad3d116455e1bc7c7376a/platform/tests/s3000/run-test5.sh)。[实测数据](results/test5-s3000-1dd7449.json) 保存了本轮 `stage-probe-result.json` 的内容，包括评分输入、选型结果和两个候选各 5 步的耗时。通信计数和参数更新次数请在运行日志中核对。

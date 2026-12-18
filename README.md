@@ -1,8 +1,8 @@
 # Arena 测试五 · 摩尔线程 MTT S3000
 
-[四平台总览](https://github.com/clevstute/arena-accelerator-benchmarks/tree/main) · [复现指南](platform/README.md) · [结题报告](platform/reports/摩尔线程S3000结题测试报告-v2.docx) · [实测数据](platform/results/test5-s3000-stage-probe-v2.json)
+[四平台总览](https://github.com/clevstute/arena-accelerator-benchmarks/tree/main) · [复现指南](platform/README.md) · [结题报告](platform/reports/摩尔线程S3000结题测试报告-1dd7449.docx) · [实测数据](platform/results/test5-s3000-1dd7449.json)
 
-Arena 选择把前 3 层放在第一张卡、最后 1 层放在第二张卡。相比手工 TP2，**吞吐提升 27.94%**。两张卡通过 CPU 中转数据，这个结果只代表该通信方式。
+Arena 选择 PP2，把前 3 层放在第一张卡，最后 1 层放在第二张卡。与手工 TP2 相比，**完整训练步耗时缩短 21.35%，吞吐提升 27.15%**。本轮只比较这两种布局，未测均分流水 [2,2]。
 
 ## 选型与实测
 
@@ -10,12 +10,12 @@ Arena 选择把前 3 层放在第一张卡、最后 1 层放在第二张卡。�
 
 | 布局 | 日志名称 | 预测前反向 (ms) | 实测前反向 (ms) | 完整步 (ms) | 吞吐 (tokens/s) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| **PP2 [3,1]** | `pp2_auto` | 1,511.24 | 1,475.64 | 1,738.60 | 1,177.96 |
-| TP2 [4] | `tp2` | 1,880.56 | 1,984.33 | 2,224.42 | 920.69 |
+| **PP2 [3,1]** | `pp2_auto` | 1,522.79 | 1,489.63 | 1,751.73 | 1,169.13 |
+| TP2 [4] | `tp2` | 2,043.08 | 1,988.68 | 2,227.29 | 919.50 |
 
 TP2 表示两张卡分摊每一层的计算。PP2 表示按层分工。方括号内是各阶段的层数，加粗的布局是 Arena 的选择。
 
-TP2 每步要多次经 CPU 合并两卡结果，漏算会使它显得过快。修正后，Arena 预计 PP2 省 369.32 ms 的前反向时间，实测省 508.68 ms。预测选对了布局，仍低估了差距。
+Arena 预计 PP2 的前反向耗时比 TP2 少 520.29 ms，实测少 499.05 ms。计入参数更新后，PP2 每步仍节省 475.56 ms。每个布局独立训练一轮，预热 2 步、计时 5 步。吞吐按每步 2,048 个 token 除以完整步平均耗时（秒）计算。
 
 ## 本平台的适配
 
@@ -34,4 +34,4 @@ bash platform/tests/s3000/run-test5.sh
 
 查看输出目录内的 `stage-probe-result.json`。当 `ranking_matches` 为 `true`，说明预测选中的布局在本次实测中前反向最快。完整步耗时需单独核对。
 
-实测来自 2026 年 12 月 7 日的双卡 v2 脚本。整理后的入口尚待双卡复跑。
+已用[提交 1dd7449](https://github.com/clevstute/arena-accelerator-benchmarks/tree/1dd7449757cbbe473e1ad3d116455e1bc7c7376a) 在双卡复跑。当前正式运行路径沿用该版本的源码和脚本。
