@@ -10,7 +10,7 @@
 
 | 平台与分支 | 运行环境 | 候选数 | Arena 选择 | 实测完整步 (ms) | 结果 |
 | --- | --- | ---: | --- | ---: | --- |
-| [寒武纪 MLU580](https://github.com/clevstute/arena-accelerator-benchmarks/tree/mlu580) | 2 台主机各 1 卡，CNCL | 2 | PP2 [3,1] | 488.26 | [实测数据](https://github.com/clevstute/arena-accelerator-benchmarks/blob/mlu580/platform/results/test5-mlu580-stage-probe.json) |
+| [寒武纪 MLU580](https://github.com/clevstute/arena-accelerator-benchmarks/tree/mlu580) | 2 台主机各 1 卡，CNCL | 2 | PP2 [3,1] | 488.98 | [实测数据](https://github.com/clevstute/arena-accelerator-benchmarks/blob/mlu580/platform/results/test5-mlu580-9530790.json) |
 | [天数智芯 MR-V100](https://github.com/clevstute/arena-accelerator-benchmarks/tree/%E5%A4%A9%E6%95%B02080) | 单机双卡，NCCL | 2 | TP2 [4] | 581.61 | [实测数据](https://github.com/clevstute/arena-accelerator-benchmarks/blob/%E5%A4%A9%E6%95%B02080/platform/results/test5-mr-v100-368e096.json) |
 | [摩尔线程 MTT S3000](https://github.com/clevstute/arena-accelerator-benchmarks/tree/%E6%91%A9%E5%B0%943000) | 单机双卡，Gloo 经 CPU 中转 | 2 | PP2 [3,1] | 1,751.73 | [实测数据](https://github.com/clevstute/arena-accelerator-benchmarks/blob/%E6%91%A9%E5%B0%943000/platform/results/test5-s3000-1dd7449.json) |
 | [昇腾 910B3](https://github.com/clevstute/arena-accelerator-benchmarks/tree/%E6%98%87%E8%85%BE910B3) | 单机双卡，HCCL | 3 | PP2 [2,2] | 222.30 | [实测数据](https://github.com/clevstute/arena-accelerator-benchmarks/blob/%E6%98%87%E8%85%BE910B3/platform/results/test5-ascend-910b3-v2.json) |
@@ -40,4 +40,4 @@
 
 四个分支使用同一目录结构。要运行实验，先读分支首页和 `platform/README.md`。要核对代码，先读 `crius-torch/TEST5-SOURCE.md` 与 `Megatron-LM/TEST5-SOURCE.md`。两套上游源码的逐行差异在 `platform/patches/`。
 
-天数智芯和摩尔线程已用仓库中的源码和启动脚本完成真机复跑。寒武纪和昇腾的实测来自整理目录前的运行脚本，整理后的入口还需在对应硬件上复跑。
+寒武纪、天数智芯和摩尔线程已用仓库中的源码和启动脚本完成真机复跑。昇腾的实测来自整理目录前的运行脚本，整理后的入口还需在对应硬件上复跑。
