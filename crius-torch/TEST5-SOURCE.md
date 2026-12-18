@@ -1,13 +1,25 @@
-# 昇腾测试五使用的 Crius 源码
+# 昇腾 910B3 · Crius 选型与训练改动
 
-本目录基于 DicardoX/crius-torch 的 `mlu_bench` 分支，固定提交为 `f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505`。交付树以原昇腾验证包为底，把 v2 实测脚本加到运行副本里的两处选案改动直接写进对应源码文件。[上游固定提交](https://github.com/DicardoX/crius-torch/tree/f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505) · [逐行补丁](../platform/patches/crius-test5.patch)
+[平台首页](../README.md) · [运行测试](../platform/README.md) · [Megatron-LM 适配](../Megatron-LM/TEST5-SOURCE.md) · [Crius 补丁](../platform/patches/crius-test5.patch)
 
-## 源码改动
+本目录基于 [DicardoX/crius-torch 的 mlu_bench 分支](https://github.com/DicardoX/crius-torch/tree/f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505)。要了解选型为何改变，先看下面三处逻辑。要核对平台移植范围，直接看文件表。
 
-| 路径 | 用途与改动 |
+## 选型依据
+
+1. **TP2 每步需要多少次通信？** [bench_parallel_tuner.py](scripts/bench_parallel_tuner.py) 在前向保留注意力输出投影及 MLP 第二层的权重标记，将匹配节点从 `contiguous` 改成 `matmul`。反向对 `weight_grad` 的 `skip_first_n` 从 4 改为 0，`interval` 从 4 改为 2。原规则少算通信，导致 TP2 估时偏低。
+2. **流水线哪一段需要等待？** [profiler.py](crius/core/profiler.py) 按两阶段交替执行前向和反向的顺序计算耗时。开头传激活，中间交换激活和梯度，结尾回传梯度。两段同时工作时取较慢一侧的耗时。此公式适用于本实验中计算与通信不重叠的两阶段 1F1B 调度。
+3. **每一段反向计算实际用多久？** [平台探针](../platform/tests/ascend910b3/stage_trial.py) 冻结权重并逐微批次计时，保留真实 TP 通信。测流水段时以本地张量代替接收的数据，跨段传输另行采样。每个微批次取同阶段较慢进程的时间，每步对 4 个微批次求平均，再取 5 个计时步的中位数。
+
+前两处修正在 Crius 源码中。第三处由平台脚本的 `score()` 将各阶段反向测量值传给估时器。前向沿用图估算，词表通信单独计入。先保存选型，再对每个候选独立训练。`report()` 核对选型与实测排名。
+
+本负载下，TP2 的 FP16 激活张量形状为 `[256, 2, 4096]`。对每个微批次，每个进程在前向做 8 次规约、反向做 9 次规约，每步合计前向 32 次、反向 36 次。换模型或层数时应重新核对计数，词表损失的 FP32 通信另算。
+
+## 文件改动
+
+| 文件 | 相对上游的修改 |
 | --- | --- |
-| [scripts/bench_parallel_tuner.py](scripts/bench_parallel_tuner.py) | 注册 TorchNPU 并选择 NPU。TP 前向规约匹配从 `contiguous` 改为 `matmul`。TP 反向规约的 `skip_first_n` 从 4 改为 0，`interval` 从 4 改为 2。 |
-| [crius/core/profiler.py](crius/core/profiler.py) | 增加两级、计算与通信无重叠的 1F1B 公式。区分首尾单向通信及中间双向交换，在各时段使用两级计算的最大值。 |
+| [scripts/bench_parallel_tuner.py](scripts/bench_parallel_tuner.py) | 注册 TorchNPU 并选择本地设备，按上述匹配规则插入 TP 通信。 |
+| [crius/core/profiler.py](crius/core/profiler.py) | 按两个阶段的执行顺序，估算计算与通信不重叠时的 1F1B 耗时。 |
 | [scripts/bench_megatron.py](scripts/bench_megatron.py) | 启用 TorchNPU，使用 NPU 设备，初始化列并行与行并行线性层，接入词表并行校验。 |
 | [arena_ascend_vocab_check.py](arena_ascend_vocab_check.py) | 检查并标注 TP 权重分片轴，用双 rank 小词表对照 FP32 参考交叉熵与 logits 梯度。 |
 | [crius/train_backend/megatron/gpt_model.py](crius/train_backend/megatron/gpt_model.py) | 使用继承的 Megatron-LM 词表并行交叉熵。 |
@@ -15,33 +27,32 @@
 | [crius/train_backend/megatron/utils.py](crius/train_backend/megatron/utils.py)、[crius/offline/offline_profiler.py](crius/offline/offline_profiler.py) | 训练和真实通信采样使用 HCCL。选案用的虚拟进程组沿用 Gloo。 |
 | [crius/compile/graph/transform.py](crius/compile/graph/transform.py) | 在 NPU 上按静态输入尺寸执行 Dynamo 导出，满足 TorchNPU dropout 所需的具体尺寸。 |
 
-## 三项修正怎样影响选案
+## 平台脚本怎样接入
 
-1. **修正规约建图。** 早期昇腾计数审计在 TP2 每 rank 每步观测到 32 次前向和 36 次反向 activation all-reduce，旧图分别只计 0 次和 16 次。更新后的脚本核对实际执行和评分图，要求二者都达到 `32/36`。此处张量为 `[256,2,4096]` 的 FP16 激活，词表损失的 FP32 规约另外建模。
-2. **修正两级流水估时。** `[3,1]` 和 `[2,2]` 的各级工作量不同。公式按两级真实 1F1B 次序约束计算，考虑首个激活发送、中间的激活与梯度交换、末尾梯度返回，以及每个时段的较慢一侧。每条边的单向和双向 HCCL 成本由通信采样得到。
-3. **用阶段探针更新反向成本。** [stage_trial.py](../platform/tests/ascend910b3/stage_trial.py) 对 planner 返回的每个可用布局各运行两 rank。它保留前反向计算和 TP 规约，跳过底层优化器更新，并检查抽样权重保持不变。观察 PP2 时，以本地张量填充流水边界的接收，并暂停探针的最终梯度归并。P2P 成本在公式中由独立的 HCCL 样本提供。
+[候选生成](../platform/tests/ascend910b3/tune.py) 保留规划器的自动分层，并加入可用的均分方案。`stage_trial.py` 的 `discover()` 记录可用候选，再按各自分层采集数据。
 
-阶段探针逐 micro-batch 记录设备事件。每个阶段对同一 micro-batch 取参与 rank 的最大反向耗时，对一步的四个 micro-batch 取均值，再取五个计时步的中位数。计时前预热两个步。评分时替换各阶段的反向输入，前向沿用算子图与词表通信估时，PP 边界沿用独立的 P2P 采样。
+[训练回放](../platform/tests/ascend910b3/replay.py) 按流水段分配层号，通过 HCCL 进行真实收发，并检查 FP32 主权重与对应 FP16 权重的变化。比较 [3,1] 和 [2,2] 时，应重点看第 3 层由哪一张卡执行。
 
-[tune.py](../platform/tests/ascend910b3/tune.py) 保留昇腾原有的候选生成策略。它在原 planner 生成的自动分层之外保留可用的均匀分层。本轮三个候选为 `TP2 [4]`、`PP2 [3,1]` 与 `PP2 [2,2]`。它同时处理虚拟图所需的词表损失占位和共享参数迁移。真实训练使用 Megatron-LM 的词表并行损失。
+## 从固定上游重建
 
-评分保存 `stage-probe-selection.json` 后，[replay.py](../platform/tests/ascend910b3/replay.py) 为每个候选重新启动真实双卡训练，用原生 HCCL 通信并验证各 rank 的 7 次权重更新。完整步与吞吐在这一阶段测得。真机结果中，`PP2 [2,2]` 估计前反向为 99.59 ms，实测为 144.04 ms，三个候选的排序一致。[真机结果](../platform/results/test5-ascend-910b3-v2.json)
-
-## 从上游提交重建
-
-在有上游仓库访问权限的机器上，从本交付包根目录执行。两个补丁均已在对应的存档上游基线执行应用检查，重建后的源码逐文件与交付树的源码内容一致。
+日常复跑直接使用分支内的源码。若要核对改动，从本分支仓库根目录执行以下命令。它会在新目录内检出两个固定版本、应用补丁并复制同一分支的测试脚本，不改动当前检出目录。
 
 ```bash
-package_root=$(pwd -P)
-work=$(mktemp -d)
-git clone https://github.com/DicardoX/crius-torch.git "$work/crius-torch"
-git clone https://github.com/DicardoX/Megatron-LM.git "$work/Megatron-LM"
-git -C "$work/crius-torch" checkout --detach f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505
-git -C "$work/Megatron-LM" checkout --detach 90cd925ed0842afd709b4bf63c56ee889f03323e
-git -C "$work/crius-torch" apply --check "$package_root/platform/patches/crius-test5.patch"
-git -C "$work/Megatron-LM" apply --check "$package_root/platform/patches/megatron-test5.patch"
-git -C "$work/crius-torch" apply "$package_root/platform/patches/crius-test5.patch"
-git -C "$work/Megatron-LM" apply "$package_root/platform/patches/megatron-test5.patch"
+(
+  set -e
+  root=$(pwd -P)
+  work=$(mktemp -d)
+  git clone --quiet --no-checkout https://github.com/DicardoX/crius-torch.git "$work/crius-torch"
+  git clone --quiet --no-checkout https://github.com/DicardoX/Megatron-LM.git "$work/Megatron-LM"
+  git -C "$work/crius-torch" checkout --detach f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505
+  git -C "$work/Megatron-LM" checkout --detach 90cd925ed0842afd709b4bf63c56ee889f03323e
+  git -C "$work/crius-torch" apply --check "$root/platform/patches/crius-test5.patch"
+  git -C "$work/Megatron-LM" apply --check "$root/platform/patches/megatron-test5.patch"
+  git -C "$work/crius-torch" apply "$root/platform/patches/crius-test5.patch"
+  git -C "$work/Megatron-LM" apply "$root/platform/patches/megatron-test5.patch"
+  cp -R "$root/platform" "$work/"
+  printf 'Rebuilt in %s\n' "$work"
+)
 ```
 
-容器启动、依赖准备、profile 采集与完整复现命令见[根 README](../README.md)。
+在输出目录内按[平台复现指南](../platform/README.md)配置环境并运行。两份补丁只覆盖框架源码，测试依赖的阶段探针、设备配置和启动脚本都在 `platform/` 中。
