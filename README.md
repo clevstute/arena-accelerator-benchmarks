@@ -1,8 +1,8 @@
 # Arena 测试五 · 寒武纪 MLU580
 
-[四平台总览](https://github.com/clevstute/arena-accelerator-benchmarks/tree/main) · [复现指南](platform/README.md) · [结题报告](platform/reports/寒武纪MLU580结题测试报告-v2.docx) · [实测数据](platform/results/test5-mlu580-stage-probe.json)
+[四平台总览](https://github.com/clevstute/arena-accelerator-benchmarks/tree/main) · [复现指南](platform/README.md) · [结题报告](platform/reports/寒武纪MLU580结题测试报告-9530790.docx) · [实测数据](platform/results/test5-mlu580-9530790.json)
 
-两台主机各用一张卡。Arena 把前 3 层放在第一台、最后 1 层放在第二台。与手工 TP2 相比，**训练吞吐达到 5.75 倍**。这一差距对应本次跨机通信环境。
+Arena 选中 PP2 [3,1]，让第一台主机计算前 3 层，第二台计算最后 1 层。与手工 TP2 相比，**完整训练步耗时缩短 82.60%，吞吐提升 474.67%（达到 5.75 倍）**。本轮只比较这两种跨机布局，未测试均分流水 [2,2]。
 
 ## 选型与实测
 
@@ -10,12 +10,14 @@
 
 | 布局 | 日志名称 | 预测前反向 (ms) | 实测前反向 (ms) | 完整步 (ms) | 吞吐 (tokens/s) |
 | --- | --- | ---: | ---: | ---: | ---: |
-| **PP2 [3,1]** | `pp2_auto` | 320.50 | 338.31 | 488.26 | 4,194.48 |
-| TP2 [4] | `tp2` | 2,639.01 | 2,678.63 | 2,809.23 | 729.03 |
+| **PP2 [3,1]** | `pp2_auto` | 323.24 | 338.78 | 488.98 | 4,188.27 |
+| TP2 [4] | `tp2` | 2,639.94 | 2,679.55 | 2,810.04 | 728.82 |
 
 TP2 表示两张卡分摊每一层的计算。PP2 表示按层分工。方括号内是各阶段的层数，加粗的布局是 Arena 的选择。
 
-TP2 需要在每层内部跨机合并结果。PP2 把通信集中在分层边界。两者的实测前反向耗时相差 2,340.32 ms，解释了完整步耗时差距中的大部分。
+TP2 需要在每层内部跨机合并结果。PP2 将主要的跨机通信集中在分层边界。Arena 预计 PP2 的前反向耗时比 TP2 少 2,316.69 ms，实测少 2,340.78 ms。计入参数更新后，每步节省 2,321.05 ms。
+
+每个布局各预热 2 步、计时 5 步，每个进程完成 7 次优化器更新。PP2 最慢一步为 499.53 ms，TP2 最快一步为 2,776.43 ms。吞吐按每步 2,048 个 token 除以完整步平均耗时（秒）计算。
 
 ## 本平台的适配
 
@@ -35,4 +37,4 @@ bash platform/tests/mlu580/run-test5.sh
 
 查看输出目录内的 `stage-probe-result.json`。当 `ranking_matches` 为 `true`，说明预测选中的布局在本次实测中前反向最快。完整步耗时需单独核对。
 
-实测来自双机 v1 脚本。整理后的入口尚待双机复跑。
+本次在两台 MLU580 主机上运行[提交 9530790](https://github.com/clevstute/arena-accelerator-benchmarks/tree/9530790ad6deb9519b85eed886ab7437c26feed4) 的采样与训练入口。[复跑记录](platform/results/test5-mlu580-9530790-evidence-rank0.json) 包含两端探针、训练前的选型和两个布局的逐步耗时。

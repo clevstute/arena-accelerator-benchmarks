@@ -2,7 +2,7 @@
 
 [平台首页](../README.md) · [运行测试](../platform/README.md) · [Megatron-LM 适配](../Megatron-LM/TEST5-SOURCE.md) · [Crius 补丁](../platform/patches/crius-test5.patch)
 
-本目录基于 [DicardoX/crius-torch 的 mlu_bench 分支](https://github.com/DicardoX/crius-torch/tree/f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505)。要了解选型为何改变，先看下面三处逻辑。要核对平台移植范围，直接看文件表。
+本目录基于 [DicardoX/crius-torch 的 mlu_bench 分支](https://github.com/DicardoX/crius-torch/tree/f2a2aedeb9dd8e8be8aae073b5c7004a4aab7505)。要了解估时如何影响选型，先看下面三处逻辑。要核对平台移植范围，直接看文件表。
 
 ## 选型依据
 

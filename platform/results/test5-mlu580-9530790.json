@@ -1,0 +1,65 @@
+{
+  "selected_before_training": "pp2_auto",
+  "forward_backward_ms": {
+    "tp2": 2639.9364407014846,
+    "pp2_auto": 323.2418580182961
+  },
+  "price_sha256": "01fa1203e8332e83347ef7b806a815e7f0bdc3f763b76c7a42083303a3cdfb92",
+  "scored_inputs": {
+    "tp2": {
+      "stage_inputs_ms": [
+        [
+          304.90310889363286,
+          355.0810012817383
+        ]
+      ],
+      "p2p_ms": [],
+      "original_backward_ms": [
+        345.64871432100034
+      ],
+      "estimate_ms": 2639.9364407014846
+    },
+    "pp2_auto": {
+      "stage_inputs_ms": [
+        [
+          8.767428523727824,
+          23.341500282287598
+        ],
+        [
+          5.210571401885577,
+          12.95674991607666
+        ]
+      ],
+      "p2p_ms": [
+        [
+          35.3125,
+          35.25,
+          38.28125
+        ]
+      ],
+      "original_backward_ms": [
+        15.200571541275291,
+        9.580571425812582
+      ],
+      "estimate_ms": 323.2418580182961
+    }
+  },
+  "transport": "cross_node_cncl",
+  "measured": {
+    "tp2": {
+      "forward_backward_ms": 2679.552984237671,
+      "full_step_ms": 2810.0377559661865,
+      "tokens_per_second": 728.8158301972096,
+      "verified_optimizer_updates_per_rank": 7
+    },
+    "pp2_auto": {
+      "forward_backward_ms": 338.7758731842041,
+      "full_step_ms": 488.9843463897705,
+      "tokens_per_second": 4188.27313209641,
+      "verified_optimizer_updates_per_rank": 7
+    }
+  },
+  "measured_forward_backward_winner": "pp2_auto",
+  "measured_full_step_winner": "pp2_auto",
+  "ranking_matches": true
+}
