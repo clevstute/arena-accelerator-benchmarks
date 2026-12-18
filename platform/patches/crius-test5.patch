@@ -1,0 +1,187 @@
+diff --git a/scripts/bench_megatron.py b/scripts/bench_megatron.py
+--- a/scripts/bench_megatron.py
++++ b/scripts/bench_megatron.py
+@@ -112,6 +112,7 @@
+ 
+     from crius.global_envs import global_configs
+     from crius.train_backend.megatron.gpt_model import GPTModel
++    from crius.train_backend.megatron.layers import ColumnParallelLinear, RowParallelLinear
+     from crius.train_backend.megatron.training.trainer import ModelType, Trainer
+     from crius.train_backend.megatron.training.utils import (
+         get_input_batch,
+@@ -136,7 +137,7 @@
+     seq_len = args.seq_len
+     num_micro_batches = args.num_micro_batches
+     dtype = torch.float16
+-    device = "mlu"
++    device = "cuda"
+     global_configs.training_backend = "megatron"
+     global_configs.current_device = torch.device(device)
+     global_configs.tensor_model_parallel_size = args.tp_degree
+@@ -193,6 +194,20 @@
+         vocab_size=args.vocab_size,
+         device=device,
+     )
++    if megatron_config.perform_initialization:
++        with torch.no_grad():
++            for layer in model.modules():
++                if isinstance(layer, ColumnParallelLinear):
++                    megatron_config.init_method(layer.weight)
++                elif isinstance(layer, RowParallelLinear):
++                    megatron_config.output_layer_init_method(layer.weight)
++                else:
++                    continue
++                if layer.bias is not None:
++                    torch.nn.init.zeros_(layer.bias)
++
++    from arena_mr_vocab_check import validate_training_model
++    validate_training_model(model)
+     model = setup_model(model)
+ 
+     train_data_iterator = get_train_data_iterator(
+diff --git a/crius/train_backend/megatron/gpt_model.py b/crius/train_backend/megatron/gpt_model.py
+--- a/crius/train_backend/megatron/gpt_model.py
++++ b/crius/train_backend/megatron/gpt_model.py
+@@ -235,27 +235,3 @@
+         elif self.post_process:
+             return self.output_layer.weight
+         return None
+-
+-    def compute_language_model_loss(self, labels: Tensor, logits: Tensor) -> Tensor:
+-        """(Compilable) Computes the language model loss (Cross entropy across vocabulary)
+-
+-        Args:
+-            labels (Tensor): The labels of dimension [batch size, seq length]
+-            logits (Tensor): The final logits returned by the output layer of the transformer model
+-
+-        Returns:
+-            Tensor: Loss tensor of dimensions [batch size, sequence_length]
+-
+-        TODO(chunyu): Support cross_entropy_loss_fusion (currently incompatible).
+-        """
+-
+-        # [b s] => [s b]
+-        labels = labels.transpose(0, 1).contiguous()
+-        # [s, b, vocab] -> [s, vocab, b]
+-        logits = logits.transpose(1, 2).contiguous()    
+-        torch_loss_func = torch.nn.CrossEntropyLoss()
+-        loss = torch_loss_func(logits, labels)
+-
+-        # [s b] => [b, s]
+-        # loss = loss.transpose(0, 1).contiguous()
+-        return loss        
+diff --git a/crius/loader/model/shadow_loader.py b/crius/loader/model/shadow_loader.py
+--- a/crius/loader/model/shadow_loader.py
++++ b/crius/loader/model/shadow_loader.py
+@@ -38,7 +38,7 @@
+             model = self.model_provider(**self.model_kwargs) if self.model_provider else None
+             assert isinstance(model, nn.Module) or model is None
+             if model:
+-                model.to(self.device_str)
++                _arena_move_shadow_model(model, self.device_str)
+             
+             # Fake tensor check
+             for param in model.parameters():
+@@ -60,3 +60,34 @@
+                 )
+ 
+             return model
++
++
++def _arena_move_shadow_model(model, device):
++    import torch
++
++    # Stage the conversions before rebinding so tied parameters stay tied.
++    slots = [
++        (registry, name, tensor)
++        for module in model.modules()
++        for registry in (module._parameters, module._buffers)
++        for name, tensor in registry.items()
++        if tensor is not None
++    ]
++    replacements = {}
++    with torch.no_grad():
++        for _, _, tensor in slots:
++            key = id(tensor)
++            if key in replacements:
++                continue
++            moved = tensor.to(device=device)
++            if moved is not tensor and isinstance(tensor, torch.nn.Parameter):
++                moved = torch.nn.Parameter(moved, requires_grad=tensor.requires_grad)
++                if tensor.grad is not None:
++                    moved.grad = tensor.grad.to(device=device)
++                for name, value in vars(tensor).items():
++                    vars(moved).setdefault(name, value)
++            replacements[key] = moved
++    for registry, name, tensor in slots:
++        registry[name] = replacements[id(tensor)]
++    print(f"ARENA_SHADOW_MOVE device={device} unique_tensors={len(replacements)}", flush=True)
++    return model
+diff --git a/scripts/bench_parallel_tuner.py b/scripts/bench_parallel_tuner.py
+--- a/scripts/bench_parallel_tuner.py
++++ b/scripts/bench_parallel_tuner.py
+@@ -134,9 +134,9 @@
+     if device == "cpu":
+         logger.warning(
+             "Shape propagation currently hangs in CPU mode, or is probably extremely slow. "
+-            "Using shadow model loader with an MLU fake device."
++            "Using the shadow model loader on CUDA."
+         )
+-        device = "mlu"
++        device = "cuda"
+         global_configs.current_device = torch.device(device)
+         global_configs.use_shadow_model_loader = True
+ 
+@@ -154,7 +154,7 @@
+     global_configs.comm_op_insert_rules = {
+         "all_reduce:tp:forward": {
+             "after_markers": ["self_attention_linear_proj_weight", "mlp_linear_fc2_weight"],
+-            "after_nodes": ["contiguous"],
++            "after_nodes": ["matmul"],
+             "interval": 1,
+             "pass": "forward",
+             "parallelism": "tp",
+@@ -169,8 +169,8 @@
+         "all_reduce:tp:backward": {
+             "after_markers": [],
+             "after_nodes": ["weight_grad"],
+-            "skip_first_n": 4,
+-            "interval": 4,
++            "skip_first_n": 0,
++            "interval": 2,
+             "pass": "backward",
+             "parallelism": "tp",
+         },
+diff --git a/crius/core/profiler.py b/crius/core/profiler.py
+--- a/crius/core/profiler.py
++++ b/crius/core/profiler.py
+@@ -552,6 +552,29 @@
+ 
+             t_fw = np.max(fw_lats) * (num_microbatches - 1) + np.sum(fw_lats)
+             return t_fw
++
++        if num_stages == 2 and len(p2p_latencies) == 1:
++            # Model the non-overlapping two-stage 1F1B exchange sequence.
++            # The first exchange is forward-only, the middle exchanges
++            # carry an activation and a gradient, and the last is backward-only.
++            f0, b0 = stage_latencies[0][:2]
++            f1, b1 = stage_latencies[1][:2]
++            send_activation, send_gradient, exchange = p2p_latencies[0][:3]
++            stage1_work = f1 + b1
++
++            latency = f0 + send_activation
++            if num_microbatches == 1:
++                latency += stage1_work
++            else:
++                # Stage 0 can do one extra forward before it needs gradient 0.
++                latency += max(f0, stage1_work) + exchange
++                latency += (num_microbatches - 2) * (max(f0 + b0, stage1_work) + exchange)
++                # After the final bidirectional exchange, stage 0 can do
++                # its penultimate backward while stage 1 handles the last batch.
++                latency += max(b0, stage1_work)
++
++            return latency + send_gradient + b0 + np.max(grad_sync_latencies)
++
+         
+         # We prepend all recv latencies to the corresponded stage latencies
+         # Each send-recv pair of stage i and i + 1 is half-sharded for each.
