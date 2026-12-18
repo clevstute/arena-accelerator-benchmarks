@@ -1,10 +1,16 @@
-# 寒武纪测试五使用的 Megatron-LM 源码
+# 寒武纪 MLU580 · Megatron-LM 训练适配
 
-本目录来自 `DicardoX/Megatron-LM` 的固定提交 `90cd925ed0842afd709b4bf63c56ee889f03323e`，Megatron Core 版本为 `0.9.0rc0`。[上游固定提交](https://github.com/DicardoX/Megatron-LM/tree/90cd925ed0842afd709b4bf63c56ee889f03323e) · [逐行补丁](../platform/patches/megatron-test5.patch)
+[平台首页](../README.md) · [运行测试](../platform/README.md) · [Crius 选型与源码重建](../crius-torch/TEST5-SOURCE.md)
 
-| 改动位置 | 用途 |
+本目录基于 [DicardoX/Megatron-LM 的 90cd925](https://github.com/DicardoX/Megatron-LM/tree/90cd925ed0842afd709b4bf63c56ee889f03323e)。需要核对每一行修改时，查看 [Megatron-LM 补丁](../platform/patches/megatron-test5.patch)及[上游许可证](LICENSE)。
+
+## 改动位置
+
+| 文件 | 相对上游的修改 |
 | --- | --- |
 | [megatron/core/optimizer/optimizer.py](megatron/core/optimizer/optimizer.py) | 通过设备类型和 dtype 接受 MLU 上的 FP16、BF16 和 FP32 参数，支持 FP16 参数与其 FP32 主权重。 |
 | [megatron/core/optimizer/clip_grads.py](megatron/core/optimizer/clip_grads.py) | 允许对 MLU 上的 FP32 梯度做裁剪。 |
 
-上述两项来自原 MLU 训练环境已验证的优化器补丁。阶段探针和训练回放通过现有 Megatron 接口执行 TP2 的词表并行交叉熵，回放核对抽样的全词表参考 loss 和各 rank 的有效优化器更新。[执行说明](../README.md)
+## 与平台脚本的分工
+
+本分支通过 [stage_trial.py](../platform/tests/mlu580/stage_trial.py) 调用 Megatron 的词表并行交叉熵。两个进程在正式训练中分别检查优化器推进和参数变化。
